@@ -35,7 +35,7 @@
     "test:ecpm": "node scripts/test-ecpm.mjs && node scripts/test-permission-sessions.mjs"
   },
   "dependencies": {
-    "@bsv/ecpm-permission-module": "file:vendor/bsv-ecpm-permission-module-0.1.4-session.tgz",
+    "@bsv/ecpm-permission-module": "0.2.0",
     "@bsv/message-box-client": "2.6.0",
     "@bsv/sdk": "3.1.0",
     "@bsv/wallet-toolbox-client": "file:vendor/bsv-wallet-toolbox-client-2.14.6-permission-session.tgz",
