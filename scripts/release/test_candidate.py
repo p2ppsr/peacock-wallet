@@ -171,6 +171,7 @@ class ReleaseTests(unittest.TestCase):
         subprocess.run(command, check=True, capture_output=True)
         first = (output / "pages" / "manifest.json").read_bytes()
         self.assertEqual(first, (output / "release-assets" / "latest.json").read_bytes())
+        self.assertEqual(first, (output / "pages" / "latest.json").read_bytes())
         self.assertEqual(len(json.loads(first)["platforms"]), 6)
         self.assertEqual(json.loads(first)["platforms"]["windows-x86_64-msi"]["url"],
                          f"https://github.com/{control.REPO}/releases/download/v{version}/user-wallet-updater-windows-x86_64.msi")

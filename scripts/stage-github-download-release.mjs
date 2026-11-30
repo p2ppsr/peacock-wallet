@@ -173,6 +173,7 @@ for (const filename of releaseAssets) {
 }
 
 fs.copyFileSync(manifestPath, path.join(releaseDir, 'latest.json'))
+fs.copyFileSync(manifestPath, path.join(pagesDir, 'latest.json'))
 const redirectEntries = Object.fromEntries([...legacyRedirects].sort(([left], [right]) => left.localeCompare(right)))
 const redirectPage = `<!doctype html>
 <html lang="en">

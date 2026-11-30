@@ -22,6 +22,7 @@ jobs:
     permissions:
       actions: read
       contents: write
+      pages: write
     env:
       STAGE_RUN: ${{ inputs.stage_run }}
       UNSIGNED_ID: ${{ inputs.unsigned_id }}
@@ -137,3 +138,32 @@ jobs:
           fi
           git commit -m "Publish Peacock Wallet $RELEASE_TAG"
           git push origin HEAD:gh-pages
+
+
+      - name: Verify the public Pages and GitHub Release manifests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          expected="$RUNNER_TEMP/github-download/pages/manifest.json"
+          public_manifest_matches() {
+            local url
+            for url in https://userwallet.getmetanet.com/manifest.json \
+                       https://userwallet.getmetanet.com/latest.json \
+                       https://github.com/p2ppsr/peacock-wallet/releases/latest/download/latest.json; do
+              if ! curl --fail --silent --show-error --location --connect-timeout 5 --max-time 15 \
+                       --max-filesize 1048576 "$url" -o "$RUNNER_TEMP/public-manifest.json" \
+                 || ! cmp -s "$expected" "$RUNNER_TEMP/public-manifest.json"; then
+                echo "Awaiting reviewed manifest at $url."
+                return 1
+              fi
+            done
+          }
+          if public_manifest_matches; then exit 0; fi
+          # Rebuild the existing branch-backed Pages site if GitHub did not deploy the push.
+          gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds" --silent || echo "Pages build request was not accepted; checking the public site."
+          for attempt in {1..36}; do
+            sleep 20
+            if public_manifest_matches; then exit 0; fi
+          done
+          echo "Public manifest differs from the approved release. Inspect the existing Pages build and retry this promotion."
+          exit 1
