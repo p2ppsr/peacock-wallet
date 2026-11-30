@@ -1,6 +1,5 @@
 import fs from 'fs';
 import path from 'path';
-import { execSync } from 'child_process';
 
 // Get the version from command line arguments
 const newVersion = process.argv[2];
@@ -25,6 +24,15 @@ const filesToUpdate = [
       const json = JSON.parse(content);
       json.version = newVersion;
       return JSON.stringify(json, null, 2) + '\n';
+    }
+  },
+  {
+    path: 'package-lock.json',
+    update: (content) => {
+      const lock = JSON.parse(content);
+      lock.version = newVersion;
+      lock.packages[''].version = newVersion;
+      return JSON.stringify(lock, null, 2) + '\n';
     }
   },
   {
@@ -74,26 +82,11 @@ filesToUpdate.forEach(file => {
       fs.writeFileSync(filePath, updatedContent);
       console.log(`Updated ${file.path} to version ${newVersion}`);
     } else {
-      console.warn(`File not found: ${file.path}`);
+      throw new Error(`Required version file is missing: ${file.path}`);
     }
   } catch (error) {
-    console.error(`Failed to update ${file.path}:`, error.message);
+    throw new Error(`Failed to update ${file.path}`, { cause: error });
   }
 });
 
-console.log(`Version updated to ${newVersion} successfully!`);
-
-try {
-  // Commit the changes
-  execSync('git add .');
-  execSync(`git commit -m "Bump version to ${newVersion}"`);
-
-  // Create annotated tag (required for --follow-tags to work)
-  const tagName = `v${newVersion}`;
-  execSync(`git tag -a ${tagName} -m "Release version ${newVersion}"`);
-
-  console.log(`Created annotated git tag: ${tagName}`);
-  console.log('To push changes and tag, run: git push --follow-tags');
-} catch (error) {
-  console.error('Failed to create git commit/tag:', error.message);
-}
+console.log(`Version ${newVersion} is prepared for source review. The promotion workflow creates the release tag.`);

@@ -1,6 +1,6 @@
 [package]
 name = "user-wallet"
-version = "0.9.9"
+version = "0.9.10"
 description = "An example desktop wallet"
 authors = ["you"]
 edition = "2021"

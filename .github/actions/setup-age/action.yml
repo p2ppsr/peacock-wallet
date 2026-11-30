@@ -1,0 +1,9 @@
+name: Set up candidate encryption
+description: Install the pinned age CLI from the Go checksum-verified module
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        go install filippo.io/age/cmd/age@v1.2.1
+        echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"

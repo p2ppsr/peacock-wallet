@@ -22,6 +22,12 @@ jobs:
       - run: npm test
       - run: npm run test:security
       - run: npm run test:marketing-site
+      - name: Test release lineage, encrypted candidates, updater formats and trust policy
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y age minisign
+          python3 -B scripts/release/test_candidate.py
+          node --test scripts/release/test-profile.mjs
       - run: npm audit --audit-level=high
       - name: Build mainnet wallet
         run: npm run build
