@@ -11,7 +11,7 @@ from zipfile import ZipFile
 
 import candidate as control
 from package import preserve
-from publish import validate_assets
+from publish import latest_is_approved, require_stable_candidate, stable_version_floor, validate_assets
 
 
 class ReleaseTests(unittest.TestCase):
@@ -47,6 +47,22 @@ class ReleaseTests(unittest.TestCase):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 self.verify(self.run, artifact)
 
+    def test_partial_rerun_reuses_only_its_actual_successful_producer(self):
+        run = {**self.run, "run_attempt": 2}
+        artifact = {**self.artifact, "created_at": "2026-04-01T03:27:00Z"}
+        job = dict(name="Stage windows-unsigned", status="completed", conclusion="success", run_id=10,
+                   head_sha=self.source, started_at="2026-04-01T03:20:00Z", completed_at="2026-04-01T03:28:00Z")
+        role = "windows-unsigned"
+        with patch.object(control, "run_json", return_value=dict(total_count=1, jobs=[job])) as api:
+            control.check_producer(role, "1", run, artifact)
+            api.assert_called_once_with("/actions/runs/10/attempts/1/jobs?per_page=100")
+        for wrong in ({"name":"Stage linux-x86_64"}, {"conclusion":"failure"}, {"head_sha":"b"*40},
+                      {"started_at":"2026-04-01T04:00:00Z"}, {"completed_at":"2026-04-01T03:22:00Z"}):
+            with patch.object(control, "run_json", return_value=dict(total_count=1, jobs=[{**job, **wrong}])), self.assertRaises(ValueError):
+                control.check_producer(role, "1", run, artifact)
+        with self.assertRaises(ValueError):
+            control.check_producer(role, "3", run, artifact)
+
     def test_source_is_reachable_from_current_trusted_default_branch(self):
         branch = "8"*40
         with patch.dict(os.environ, {"GITHUB_SHA": branch}), patch.object(control, "run_json",
@@ -60,13 +76,26 @@ class ReleaseTests(unittest.TestCase):
         title = "Sign Peacock unsigned artifact 24 from stage 10"
         with patch.object(control, "run_json", return_value={"created_at": "2026-04-01T00:00:00Z"}):
             for previous, accepted in ((title, False), (title + "0", True)):
-                pages = [{"workflow_runs": [{"display_title": previous}]}]
+                pages = [{"workflow_runs": [{"display_title": previous, "id": 35, "status": "completed", "conclusion": "success"}]}]
                 with patch("subprocess.check_output", return_value=json.dumps(pages).encode()):
                     if accepted:
                         control.check_already_signed("10", "24")
                     else:
                         with self.assertRaises(ValueError):
                             control.check_already_signed("10", "24")
+
+    def test_failed_signing_is_not_repeated_without_specific_reconciled_runs(self):
+        run = dict(display_title="Sign Peacock unsigned artifact 24 from stage 10", id=33, run_attempt=1,
+                   status="completed", conclusion="failure")
+        step = dict(name="Authenticode sign approved MSI and NSIS", conclusion="failure", started_at="2026-04-01")
+        for value, allowed in (("", False), ("77", False), ("33", True)):
+            with patch("subprocess.check_output", return_value=json.dumps([{"workflow_runs":[run]}]).encode()), patch.object(
+                    control, "run_json", side_effect=[{"created_at":"2026-04-01T00:00:00Z"}, {"jobs":[{"steps":[step]}]}]):
+                if allowed:
+                    control.check_already_signed("10", "24", value)
+                else:
+                    with self.assertRaises(ValueError):
+                        control.check_already_signed("10", "24", value)
 
     def test_public_stage_only_uploads_encrypted_files_and_protected_roles_stay_separate(self):
         workflows = Path(".github/workflows")
@@ -112,6 +141,18 @@ class ReleaseTests(unittest.TestCase):
                     z.writestr(name, "payload")
             with self.subTest(names=names), self.assertRaises(ValueError):
                 control.extract(zpath, self.root / f"result{idx}")
+
+    def test_stable_release_floor_and_latest_are_source_specific(self):
+        stable = dict(id=30, tag_name="v0.9.10", draft=False, prerelease=False)
+        preview = dict(stable, id=31, tag_name="v1.0.0", prerelease=True)
+        draft = dict(stable, id=32, tag_name="v2.1.0", draft=True)
+        self.assertEqual(stable_version_floor([stable, preview, draft]), (0, 9, 10))
+        self.assertTrue(latest_is_approved(stable, 30, "v0.9.10"))
+        for candidate in (preview, draft, dict(stable, id=35), dict(stable, tag_name="v0.9.9")):
+            self.assertFalse(latest_is_approved(candidate, 30, "v0.9.10"))
+        for state in (True, False):
+            with self.assertRaises(ValueError):
+                require_stable_candidate(dict(stable, draft=state, prerelease=True), "v0.9.10")
 
     def test_existing_release_rejects_partial_public_or_changed_assets(self):
         inputs = {"one": "f"*64, "two": "e"*64}

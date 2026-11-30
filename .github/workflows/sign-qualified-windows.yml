@@ -6,6 +6,7 @@ on:
       stage_run: {description: Successful stage workflow run ID, required: true, type: string}
       unsigned_id: {description: Reviewed unsigned artifact ID, required: true, type: string}
       unsigned_digest: {description: Reviewed unsigned artifact ZIP SHA-256, required: true, type: string}
+      reconciled_runs: {description: Prior uncertain signing run IDs reconciled with the provider, required: false, type: string}
 permissions:
   contents: read
 concurrency:
@@ -13,6 +14,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   sign:
+    name: Sign windows-signed
     if: github.repository == 'p2ppsr/peacock-wallet' && github.ref == 'refs/heads/master'
     runs-on: windows-2022
     timeout-minutes: 45
@@ -59,7 +61,8 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python scripts/release/candidate.py check-unsigned "$STAGE_RUN" "$UNSIGNED_ID"
+          RECONCILED_RUNS: ${{ inputs.reconciled_runs }}
+        run: python scripts/release/candidate.py check-unsigned "$STAGE_RUN" "$UNSIGNED_ID" "$RECONCILED_RUNS"
       - name: Validate signing configuration
         env:
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}

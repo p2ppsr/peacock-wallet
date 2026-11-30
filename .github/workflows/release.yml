@@ -33,6 +33,7 @@ jobs:
             echo 'stage=true' >> "$GITHUB_OUTPUT"
           fi
   stage-native:
+    name: Stage ${{ matrix.artifact_suffix }}
     # Bound signing/notarization on an ephemeral hosted runner.
     timeout-minutes: 120
     needs: prepare-release
@@ -406,6 +407,7 @@ jobs:
 
 
   stage-windows:
+    name: Stage windows-unsigned
     needs: prepare-release
     if: needs.prepare-release.outputs.stage == 'true'
     runs-on: windows-2022

@@ -1,5 +1,6 @@
 """Seal, retrieve and verify Peacock release candidates without rebuilding them."""
 import argparse
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -122,6 +123,23 @@ def check_provenance(role, run, artifact, commit, wanted_run, wanted_id, wanted_
             "Artifact identity, digest or provenance differs from approval")
 
 
+def check_producer(role, attempt, run, artifact):
+    require(isinstance(attempt, str) and re.fullmatch(r"[1-9]\d*", attempt)
+            and int(attempt) <= run["run_attempt"], "Invalid producing attempt")
+    jobs = run_json(f"/actions/runs/{run['id']}/attempts/{attempt}/jobs?per_page=100")
+    name = ("Sign " if role == "windows-signed" else "Stage ") + role
+    producers = [j for j in jobs["jobs"] if j["name"] == name]
+    require(jobs["total_count"] <= 100 and len(producers) == 1, "Missing or ambiguous artifact producer")
+    job = producers[0]
+    require(job["status"] == "completed" and job["conclusion"] == "success"
+            and job["run_id"] == run["id"] and job["head_sha"] == run["head_sha"],
+            "Artifact producer did not pass on the verified source")
+    def instant(value):
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    require(instant(job["started_at"]) <= instant(artifact["created_at"]) <= instant(job["completed_at"]),
+            "Artifact was not produced during the claimed successful job attempt")
+
+
 def extract(inner, dest):
     dest.mkdir(parents=True, exist_ok=False)
     with zipfile.ZipFile(inner) as z:
@@ -169,20 +187,35 @@ def fetch(role, run_id, dest, approval, artifact_id=None, digest=None):
         subprocess.run(["age", "-d", "-i", "-", "-o", str(inner), str(encrypted)],
                        input=(identity_key + "\n").encode(), check=True)
         identity = extract(inner, dest)
-    require(identity == metadata(role, dest, run_id, str(run["run_attempt"]), commit, approval),
+    check_producer(role, identity["attempt"], run, artifact)
+    require(identity == metadata(role, dest, run_id, identity["attempt"], commit, approval),
             "Candidate product, files, lineage, attempt or version differs from the verified run")
 
 
-def check_already_signed(run_id, unsigned_id):
+def check_already_signed(run_id, unsigned_id, reconciled=""):
     require(all(re.fullmatch(r"[1-9]\d*", i) for i in (run_id, unsigned_id)), "Invalid candidate reference")
+    require(not reconciled or re.fullmatch(r"[1-9]\d*(?:,[1-9]\d*)*", reconciled),
+            "Reconciliation must identify the prior signing run IDs")
     stage = run_json("/actions/runs/" + run_id)
     created = stage["created_at"][:10]
     require(re.fullmatch(r"\d{4}-\d{2}-\d{2}", created), "Invalid stage creation date")
-    endpoint = f"repos/{REPO}/actions/workflows/sign-qualified-windows.yml/runs?event=workflow_dispatch&status=success&created=%3E%3D{created}&per_page=100"
+    endpoint = f"repos/{REPO}/actions/workflows/sign-qualified-windows.yml/runs?event=workflow_dispatch&created=%3E%3D{created}&per_page=100"
     pages = json.loads(subprocess.check_output(["gh", "api", "--paginate", "--slurp", endpoint]))
     title = f"Sign Peacock unsigned artifact {unsigned_id} from stage {run_id}"
-    require(not any(r["display_title"] == title for page in pages for r in page["workflow_runs"]),
-            "This approved artifact already has a successful signing run. Reuse the signed candidate.")
+    uncertain = set()
+    for run in (r for page in pages for r in page["workflow_runs"] if r["display_title"] == title):
+        if str(run["id"]) == os.environ.get("GITHUB_RUN_ID") or run["status"] in ("queued", "pending", "waiting"):
+            continue
+        require(run["conclusion"] != "success", "Reuse the successful signing run for this artifact")
+        require(run["status"] == "completed", "Another signing attempt is still active")
+        for attempt in range(1, run["run_attempt"] + 1):
+            jobs = run_json(f"/actions/runs/{run['id']}/attempts/{attempt}/jobs?per_page=100")["jobs"]
+            for job in jobs:
+                if any(step["name"] == "Authenticode sign approved MSI and NSIS"
+                       and step["conclusion"] != "skipped" and step["started_at"] for step in job["steps"]):
+                    uncertain.add(str(run["id"]))
+    require(uncertain == (set(reconciled.split(",")) if reconciled else set()),
+            "Reconcile prior provider attempts before dispatching again. Signing run IDs: " + ",".join(sorted(uncertain)))
 
 
 def main():
@@ -206,7 +239,7 @@ def main():
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "source":
         print(source_for_stage(sys.argv[2]))
-    elif len(sys.argv) == 4 and sys.argv[1] == "check-unsigned":
+    elif len(sys.argv) in (4, 5) and sys.argv[1] == "check-unsigned":
         check_already_signed(*sys.argv[2:])
     else:
         main()
