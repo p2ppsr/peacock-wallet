@@ -1,0 +1,93 @@
+name: Check staged Peacock macOS or Linux installer
+on:
+  workflow_dispatch:
+    inputs:
+      stage_run: {description: Successful candidate stage run ID, required: true, type: string}
+      source: {description: Reviewed stage commit (40 hex), required: true, type: string}
+      role:
+        description: Exact platform to exercise
+        required: true
+        type: choice
+        options: [macos-arm64, macos-x64, linux-x86_64]
+      artifact_id: {description: Reviewed encrypted artifact ID, required: true, type: string}
+      archive_digest: {description: Reviewed outer SHA-256, required: true, type: string}
+permissions:
+  actions: read
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'p2ppsr/peacock-wallet' && github.ref == 'refs/heads/master'
+    environment:
+      name: release-promotion
+      deployment: false
+    runs-on: ${{ inputs.role == 'macos-x64' && 'macos-15-intel' || inputs.role == 'macos-arm64' && 'macos-15' || 'ubuntu-22.04' }}
+    timeout-minutes: 30
+    env:
+      STAGE_RUN: ${{ inputs.stage_run }}
+      RELEASE_SOURCE: ${{ inputs.source }}
+      ROLE: ${{ inputs.role }}
+      ARTIFACT_ID: ${{ inputs.artifact_id }}
+      ARCHIVE_DIGEST: ${{ inputs.archive_digest }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-age
+      - name: Verify default-branch source and stage identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$RELEASE_SOURCE" =~ ^[0-9a-f]{40}$ && "$STAGE_RUN" =~ ^[1-9][0-9]*$ && "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$ARCHIVE_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$(python3 -B scripts/release/candidate.py source "$STAGE_RUN")" == "$RELEASE_SOURCE" ]]
+          cd "$RUNNER_TEMP"
+          mkdir -p qa-native/config/src-tauri
+          git -C "$GITHUB_WORKSPACE" show "$RELEASE_SOURCE:src-tauri/tauri.conf.json" > qa-native/config/src-tauri/tauri.conf.json
+      - name: Open approved encrypted candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_IDENTITY: ${{ secrets.RELEASE_CANDIDATE_AGE_IDENTITY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP/qa-native/config"
+          if ! python3 -B "$GITHUB_WORKSPACE/scripts/release/candidate.py" fetch "$ROLE" ../candidate --run "$STAGE_RUN" --id "$ARTIFACT_ID" --digest "$ARCHIVE_DIGEST" >/dev/null 2>&1; then
+            echo "::error::The staged archive failed identity, decryption or inventory verification."
+            exit 1
+          fi
+      - name: Install Linux disposable runtime
+        if: inputs.role == 'linux-x86_64'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb dbus-x11 at-spi2-core python3-pyatspi libgles2 libegl1 libgl1-mesa-dri libwebkit2gtk-4.1-dev >/dev/null
+      - name: Derive Linux verification certificate
+        if: inputs.role == 'linux-x86_64'
+        env:
+          RELEASE_GPG_IDENTITY: ${{ secrets.GPG_PRIVATE_KEY }}
+        run: python3 -B scripts/release/linux-qa-trust.py export-public
+      - name: Verify exact previous and staged Linux signatures
+        if: inputs.role == 'linux-x86_64'
+        run: python3 -B scripts/release/linux-qa-trust.py verify
+      - name: Prepare exact installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 -B scripts/release/native-qa.py prepare
+      - name: Exercise installed customer journey
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$ROLE" == linux-x86_64 ]]; then
+            xvfb-run -a dbus-run-session -- /usr/bin/python3 -B scripts/release/native-qa.py exercise
+          else
+            python3 -B scripts/release/native-qa.py exercise
+          fi
+      - name: Remove ephemeral candidate and profile
+        if: always()
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/qa-native"
