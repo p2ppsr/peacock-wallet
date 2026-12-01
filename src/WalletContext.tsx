@@ -89,6 +89,7 @@ import {
   ADMIN_ORIGINATOR,
   WALLET_ENVIRONMENT_STORAGE_KEY,
   getWalletEnvironmentStorageItem,
+  isSavedPaymentStorageKey,
   walletEnvironmentStoragePrefix,
   type WalletEnvironment,
 } from './config'
@@ -2464,6 +2465,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
         ['snap', 'primaryKeyHex', 'mnemonic12'].includes(key)
       const keep = key.startsWith('peacock.wallet-') ||
         key.startsWith(DEVICE_BACKUP_PREFERENCES_KEY) ||
+        isSavedPaymentStorageKey(key) ||
         key === WALLET_ENVIRONMENT_STORAGE_KEY ||
         key.startsWith('uw_region_currency_prompted_v1:') ||
         key.startsWith('uw_first_login_done_v1:') ||

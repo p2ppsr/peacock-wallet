@@ -172,6 +172,17 @@ export function walletEnvironmentStorageKey(
   return `${walletEnvironmentStoragePrefix(environmentName)}${key}`
 }
 
+const SAVED_PAYMENT_PREFIX = 'peerpay-outgoing:'
+
+export function savedPaymentStoragePrefix(sender: string, chain: WalletChain): string {
+  return walletEnvironmentStorageKey(`${SAVED_PAYMENT_PREFIX}${sender}:`, resolveWalletEnvironment(chain).name)
+}
+
+export function isSavedPaymentStorageKey(key: string): boolean {
+  return Object.values(ENVIRONMENTS).some(environment =>
+    key.startsWith(walletEnvironmentStorageKey(SAVED_PAYMENT_PREFIX, environment.name)))
+}
+
 /**
  * Wallet unlock material is isolated by network. Existing mainnet installs are
  * migrated lazily from the legacy unscoped keys; TTN never reads those keys.

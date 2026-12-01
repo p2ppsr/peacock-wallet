@@ -295,7 +295,7 @@ const Action: FC<ActionProps> = ({
                     color: 'warning.main'
                   }}
                 >
-                  <AmountDisplay>{fees || 0}</AmountDisplay>
+                  {fees == null ? 'Unavailable' : <AmountDisplay>{fees}</AmountDisplay>}
                 </Typography>
               </Box>
             </Box>
