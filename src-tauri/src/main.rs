@@ -1092,6 +1092,10 @@ fn main() {
 	                                }
 	                            }
                             id if id == "quit" => {
+                                #[cfg(target_os = "macos")]
+                                if tls::macos_trust::defer_quit(app) {
+                                    return;
+                                }
                                 app.exit(0);
                             }
                             _ => {}
