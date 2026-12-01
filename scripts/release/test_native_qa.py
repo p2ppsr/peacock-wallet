@@ -3,6 +3,7 @@ import hashlib
 import io
 import importlib.util
 import os
+import platform
 from pathlib import Path
 import subprocess
 import tempfile
@@ -40,6 +41,23 @@ class NativeQA(unittest.TestCase):
             self.assertNotIn("test", env.values())
             self.assertEqual(env["DISPLAY"], ":97")
             self.assertEqual(env["HOME"], "/tmp/profile")
+
+    def test_codesign_requirement_is_literal_and_diagnostics_do_not_expose_argv(self):
+        requirement = native.apple_requirement("A1B2C3D4E5")
+        self.assertTrue(requirement.startswith("=anchor apple generic"))
+        self.assertIn("certificate leaf[subject.OU]", requirement)
+        with self.assertRaisesRegex(native.CheckFailure, "^Mac disk image verification$"):
+            with native.phase("Mac disk image verification"):
+                raise subprocess.CalledProcessError(1, ["private-path", "private-issuer"])
+
+    @unittest.skipUnless(platform.system() == "Darwin", "Apple codesign parser")
+    def test_system_codesign_parses_literal_requirement_and_rejects_other_team(self):
+        # A platform-signed executable is already present on every disposable macOS host.
+        flags = ["/usr/bin/codesign", "--verify", "--strict", "-R"]
+        subprocess.run([*flags, "=anchor apple", "/bin/ls"], check=True, capture_output=True)
+        rejected = subprocess.run([*flags, native.apple_requirement("A1B2C3D4E5"), "/bin/ls"], capture_output=True)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertNotIn(b"invalid requirement specification", rejected.stderr.lower())
 
     def test_mac_issuer_and_consent_are_independent_of_a_visible_window(self):
         self.assertIn('certificate leaf[subject.OU] = "A1B2C3D4E5"', native.apple_requirement("A1B2C3D4E5"))

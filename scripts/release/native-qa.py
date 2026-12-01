@@ -1,4 +1,5 @@
 """Prepare one immutably staged installer and exercise the installed wallet on a disposable host."""
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -23,9 +24,23 @@ IDENTIFIER = "app.user.wallet"
 LINUX = "user-wallet-linux-x86_64.AppImage"
 
 
+class CheckFailure(ValueError):
+    """Only fixed, public verification labels can be reported by the wrapper."""
+
+
+@contextmanager
+def phase(label):
+    try:
+        yield
+    except CheckFailure:
+        raise
+    except Exception:
+        raise CheckFailure(label) from None
+
+
 def require(ok, message):
     if not ok:
-        raise ValueError(message)
+        raise CheckFailure(message)
 
 
 def host(role):
@@ -49,24 +64,32 @@ def read_hash(path):
 
 def apple_requirement(team):
     require(re.fullmatch(r"[A-Z0-9]{10}", team), "Invalid expected Apple team")
-    return ("anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists "
+    # codesign treats a bare -R value as a filename. The equals sign selects literal source.
+    return ("=anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists "
             "and certificate leaf[field.1.2.840.113635.100.6.1.13] exists "
             + 'and certificate leaf[subject.OU] = "' + team + '"')
 
 
 def inspect_app(app, version, architecture, signing_requirement):
-    with (app / "Contents/Info.plist").open("rb") as f:
-        info = plistlib.load(f)
-    require(info["CFBundleIdentifier"] == IDENTIFIER and info["CFBundleShortVersionString"] == version,
-            "Wrong app identifier or version")
-    executable = info["CFBundleExecutable"]
-    require(isinstance(executable, str) and executable and Path(executable).name == executable, "Invalid executable")
-    binary = app / "Contents/MacOS" / executable
-    architectures = subprocess.check_output(["/usr/bin/lipo", "-archs", binary], text=True).split()
-    require(architecture in architectures, "Wrong installer architecture")
-    quiet(["/usr/bin/codesign", "--verify", "--deep", "--strict", "-R", signing_requirement, app])
-    quiet(["/usr/bin/xcrun", "stapler", "validate", app])
-    quiet(["/usr/sbin/spctl", "--assess", "--type", "execute", app])
+    with phase("Mac app identity and version"):
+        with (app / "Contents/Info.plist").open("rb") as f:
+            info = plistlib.load(f)
+        require(info["CFBundleIdentifier"] == IDENTIFIER and info["CFBundleShortVersionString"] == version,
+                "Wrong app identifier or version")
+        executable = info["CFBundleExecutable"]
+        require(isinstance(executable, str) and executable and Path(executable).name == executable,
+                "Invalid bundle executable")
+        binary = app / "Contents/MacOS" / executable
+    with phase("Mac app native architecture"):
+        architectures = subprocess.check_output(["/usr/bin/lipo", "-archs", binary],
+                                               text=True, stderr=subprocess.DEVNULL).split()
+        require(architecture in architectures, "Wrong installer architecture")
+    with phase("Mac app signature and approved Developer ID"):
+        quiet(["/usr/bin/codesign", "--verify", "--deep", "--strict", "-R", signing_requirement, app])
+    with phase("Mac app stapled notarization ticket"):
+        quiet(["/usr/bin/xcrun", "stapler", "validate", app])
+    with phase("Mac app Gatekeeper assessment"):
+        quiet(["/usr/sbin/spctl", "--assess", "--type", "execute", app])
     return binary
 
 
@@ -79,15 +102,20 @@ def prepare(root, role):
     if role.startswith("macos-"):
         dmg = candidate / f"user-wallet-{role}.dmg"
         requirement = apple_requirement(os.environ["EXPECTED_APPLE_TEAM"])
-        quiet(["/usr/bin/hdiutil", "verify", dmg])
-        quiet(["/usr/bin/codesign", "--verify", "--strict", "-R", requirement, dmg])
+        with phase("Mac disk image integrity"):
+            quiet(["/usr/bin/hdiutil", "verify", dmg])
+        with phase("Mac disk image signature and approved Developer ID"):
+            quiet(["/usr/bin/codesign", "--verify", "--strict", "-R", requirement, dmg])
         mount = root / "mounted"
         mount.mkdir()
-        quiet(["/usr/bin/hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mount, dmg])
+        with phase("Mount Mac disk image read-only"):
+            quiet(["/usr/bin/hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mount, dmg])
         try:
-            quiet(["/usr/bin/ditto", mount / APP, installed / APP])
+            with phase("Copy signed Mac application"):
+                quiet(["/usr/bin/ditto", mount / APP, installed / APP])
         finally:
-            quiet(["/usr/bin/hdiutil", "detach", mount])
+            with phase("Detach Mac disk image"):
+                quiet(["/usr/bin/hdiutil", "detach", mount])
         executable = inspect_app(installed / APP, config["version"], ROLES[role][1], requirement)
         installer = dmg
     else:
@@ -137,7 +165,7 @@ class TrustDecision:
 
 
 def consent_windows(helper, env):
-    report = subprocess.check_output([helper, "consent-windows"], env=env, timeout=7)
+    report = subprocess.check_output([helper, "consent-windows"], env=env, timeout=7, stderr=subprocess.DEVNULL)
     return {value for value in report.splitlines() if value.isdigit()}
 
 
@@ -147,8 +175,9 @@ def quit_with_pending_consent(helper, process, decision, env):
     windows = consent_windows(helper, env)
     require(decision.requested.is_set() and not decision.completed.is_set() and windows,
             "Pending native authorization was not observed")
-    quiet([helper, "quit", str(process.pid)], env=env)
-    require(process.wait(timeout=12) == 0, "Normal wallet quit failed")
+    with phase("Normal wallet quit"):
+        quiet([helper, "quit", str(process.pid)], env=env)
+        require(process.wait(timeout=12) == 0, "Normal wallet quit failed")
     deadline = time.monotonic() + 8
     while windows.intersection(consent_windows(helper, env)):
         require(time.monotonic() < deadline, "Wallet authorization dialog survived ordinary quit")
@@ -163,7 +192,7 @@ def exercise(root, role):
     require(binary.is_relative_to(installed) and binary.is_file(), "Missing approved executable")
     require(not (root / "candidate").exists() and not (root / "config").exists(), "Decrypted inputs remain")
     for port in (3301, 3321, 2121):
-        with socket.socket() as sock:
+        with phase("Local wallet bridge ports already in use"), socket.socket() as sock:
             sock.bind(("127.0.0.1", port))
     if role == "linux-x86_64":
         home = root / "profile"
@@ -191,16 +220,19 @@ def exercise(root, role):
                 quiet([helper, "navigate", str(process.pid)], env=env)
             except subprocess.CalledProcessError as error:
                 if error.returncode == 77:
-                    raise ValueError("Hosted accessibility permission unavailable") from None
-                raise
+                    raise CheckFailure("Hosted accessibility permission unavailable") from None
+                raise CheckFailure("Mac native recovery navigation") from None
         else:
-            quiet(["/usr/bin/python3", "-B", scripts / "linux-qa-controls.py", str(process.pid)], env=env)
+            with phase("Linux native recovery navigation"):
+                quiet(["/usr/bin/python3", "-B", scripts / "linux-qa-controls.py", str(process.pid)], env=env)
         deadline = time.monotonic() + 30
         while True:
             require(process.poll() is None, "Installed app closed")
             try:
-                check_bridge("http://127.0.0.1:3321")
-                check_bridge("https://127.0.0.1:2121", ssl.create_default_context(cafile=str(cert)))
+                with phase("Installed HTTP wallet bridge"):
+                    check_bridge("http://127.0.0.1:3321")
+                with phase("Installed HTTPS wallet bridge and certificate"):
+                    check_bridge("https://127.0.0.1:2121", ssl.create_default_context(cafile=str(cert)))
                 break
             except (OSError, ValueError):
                 if time.monotonic() >= deadline:
@@ -227,17 +259,18 @@ if __name__ == "__main__":
         host(role)
         root = Path(os.environ["RUNNER_TEMP"]) / "qa-native"
         if sys.argv[1:] == ["prepare"]:
-            prepare(root, role)
+            with phase("Staged installer preparation"):
+                prepare(root, role)
             if role.startswith("macos-"):
-                quiet(["/usr/bin/xcrun", "swiftc", Path(__file__).with_name("mac-qa-controls.swift"),
-                       "-o", root / "mac-controls"])
+                with phase("Compile Mac accessibility witness"):
+                    quiet(["/usr/bin/xcrun", "swiftc", Path(__file__).with_name("mac-qa-controls.swift"),
+                           "-o", root / "mac-controls"])
         elif sys.argv[1:] == ["exercise"]:
-            exercise(root, role)
+            with phase("Installed customer journey"):
+                exercise(root, role)
         else:
-            raise ValueError("Unknown command")
-    except Exception as error:
-        if isinstance(error, ValueError) and str(error) in ("Wrong native architecture", "Disposable profile must be empty", "Hosted accessibility permission unavailable",
-                "Pending native authorization was not observed", "Runner already has an authorization dialog",
-                "Wallet authorization dialog survived ordinary quit", "Normal wallet quit failed"):
-            sys.exit(str(error))
-        sys.exit("Native installed wallet check failed at " + sys.argv[1] + ".")
+            raise CheckFailure("Unknown native QA operation")
+    except CheckFailure as error:
+        sys.exit("Native QA failed: " + str(error) + ".")
+    except Exception:
+        sys.exit("Native QA initialization failed.")
