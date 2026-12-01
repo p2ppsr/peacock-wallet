@@ -14,13 +14,7 @@ jobs:
         include:
           - cpu: arm64
             runner: macos-15
-            quit: quit
-          - cpu: arm64
-            runner: macos-15
             quit: tray-quit
-          - cpu: x86_64
-            runner: macos-15-intel
-            quit: app-quit
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:

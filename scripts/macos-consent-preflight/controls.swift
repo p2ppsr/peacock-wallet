@@ -67,7 +67,21 @@ func menuAction(_ app: AXUIElement, tray: Bool, quit: Bool = false) throws {
     }
     let target = tray ? "Quit" : (quit ? "Quit Peacock Wallet" : "Connect browser apps securely…")
     report("Selected wallet menu bar for " + target)
-    try press(menu)
+    if tray {
+        var available: CFArray?
+        let namesResult = AXUIElementCopyActionNames(menu, &available)
+        let names = (available as? [String]) ?? []
+        let role = attribute(menu, kAXRoleAttribute as CFString) as? String ?? "unavailable"
+        report("Wallet status item role=" + role + ", actions=" + names.joined(separator: ",") + ", query=" + String(namesResult.rawValue))
+        let action = names.contains(kAXShowMenuAction as String) ? kAXShowMenuAction : kAXPressAction
+        AXUIElementSetMessagingTimeout(menu, 0.6)
+        let opened = AXUIElementPerformAction(menu, action as CFString)
+        report("Status item opening action " + (action as String) + " returned " + String(opened.rawValue))
+        // A status item can enter its nested menu-tracking loop before AX replies.
+        // The appearance of its actual Quit child is the decisive observation.
+    } else {
+        try press(menu)
+    }
     let deadline = Date().addingTimeInterval(8)
     repeat {
         if let item = locate(menu, label: target, roles: ["AXMenuItem"]) ?? locate(app, label: target, roles: ["AXMenuItem"]) {
