@@ -12,7 +12,9 @@ use std::path::Path;
 use std::{env, process::Command};
 
 #[cfg(target_os = "macos")]
-mod macos_trust;
+mod macos_quit;
+#[cfg(target_os = "macos")]
+pub(crate) mod macos_trust;
 
 #[cfg(target_os = "windows")]
 mod windows_trust;
@@ -52,14 +54,18 @@ pub fn ensure_localhost_tls(app: &AppHandle) -> Result<LocalhostTls, String> {
         cert_der_path: cert_der_path.clone(),
     };
 
-    let mut newly_created = false;
-    if !cert_path.exists() || !key_path.exists() {
+    let newly_created = !cert_path.exists() || !key_path.exists();
+    if newly_created {
         generate_certificate(&paths)?;
-        newly_created = true;
     }
 
-    let (server_config, served_certificate) = load_rustls_config(&paths)?;
-    trust_certificate(&paths, newly_created, served_certificate)?;
+    let (server_config, _served_certificate) = load_rustls_config(&paths)?;
+    #[cfg(target_os = "macos")]
+    if let Err(error) = macos_trust::register(app, _served_certificate) {
+        eprintln!("Could not enable the secure browser connection menu: {error}");
+    }
+    #[cfg(not(target_os = "macos"))]
+    trust_certificate(&paths, newly_created)?;
 
     Ok(LocalhostTls { server_config })
 }
@@ -146,21 +152,11 @@ fn load_rustls_config(paths: &CertPaths) -> Result<(Arc<ServerConfig>, Vec<u8>),
     Ok((Arc::new(config), served_certificate))
 }
 
-fn trust_certificate(
-    _paths: &CertPaths,
-    _newly_created: bool,
-    _served_certificate: Vec<u8>,
-) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
-    {
-        if let Err(error) = macos_trust::start(_served_certificate) {
-            eprintln!("could not start the macOS certificate trust request: {error}");
-        }
-    }
-
+#[cfg(not(target_os = "macos"))]
+fn trust_certificate(paths: &CertPaths, _newly_created: bool) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        let cert_der = _paths.cert_der_path.clone();
+        let cert_der = paths.cert_der_path.clone();
         if let Err(error) = request_platform_trust(move || trust_on_windows(&cert_der)) {
             eprintln!("could not start the Windows certificate trust request: {error}");
         }
@@ -168,7 +164,7 @@ fn trust_certificate(
 
     #[cfg(target_os = "linux")]
     {
-        trust_on_linux(&_paths.cert_path, _newly_created)?;
+        trust_on_linux(&paths.cert_path, _newly_created)?;
     }
 
     Ok(())

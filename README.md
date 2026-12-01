@@ -22,10 +22,13 @@ Peacock is named for the handicap principle: a signal is credible when it is cos
 
 If you hit macOS build issues for Rollup, install `npm i -g @rollup/rollup-darwin-x64`.
 
-On first launch, macOS may ask permission to trust Peacock’s local certificate.
-You can open and use the wallet while you decide. Browser apps that connect to
-`https://localhost:2121` need to trust that certificate to reach the wallet.
-If you cancel and later need browser access, open **Keychain Access → login →
+To use browser apps that connect to `https://localhost:2121` on a Mac, open
+**Peacock Wallet → Connect browser apps securely…** and review the certificate
+request from macOS. You can use the wallet without setting up browser access.
+If you choose Quit during authorization, finish or cancel the macOS request
+and Peacock will quit automatically.
+
+To inspect an existing trust decision, open **Keychain Access → login →
 Certificates** and select **User Wallet Localhost**. In the certificate’s
 details, compare its SHA-256 fingerprint with the one printed by this command:
 
