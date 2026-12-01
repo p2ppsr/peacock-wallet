@@ -4,6 +4,8 @@ on:
     paths:
       - src-tauri/src/tls.rs
       - scripts/release/check-windows-startup.mjs
+      - scripts/release/prepare_nsis.py
+      - scripts/release/test_nsis.py
       - scripts/release/smoke-windows.ps1
       - .github/actions/windows-installer-qa/action.yml
       - .github/actions/setup-age/action.yml

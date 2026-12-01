@@ -12,6 +12,14 @@ runs:
         workspaces: './src-tauri -> target'
     - shell: bash
       run: npm ci
+    - name: Restore pinned public NSIS downloads
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/peacock-nsis-downloads
+        key: peacock-nsis-downloads-${{ hashFiles('scripts/release/prepare_nsis.py') }}
+    - name: Verify and prepare the locked Tauri NSIS tools
+      shell: bash
+      run: python scripts/release/prepare_nsis.py
     - name: Build unsigned MSI and NSIS
       shell: bash
       run: |
