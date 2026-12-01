@@ -63,6 +63,7 @@ quit_app() {
 }
 baseline=$("$controls" consent-windows)
 open_app first
+trap 'status=$?; if test "$status" != 0; then for known in "No application delegate" "already controls Quit" "Could not install the application Quit handler" "Missing macOS application menu" "Missing macOS application submenu" "Could not enable the secure browser connection menu" "Waiting for the macOS certificate decision before quitting." ; do if grep -Fl "$known" "$RUNNER_TEMP"/{first,second}.stderr >/dev/null 2>&1; then echo "Wallet reported: $known"; fi; done; fi; cleanup' EXIT
 python3 "$root/bridge.py"
 test "$("$RUNNER_TEMP/visible" "$pid")" = visible
 "$controls" navigate "$pid"

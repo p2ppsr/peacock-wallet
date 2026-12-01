@@ -46,6 +46,9 @@ func press(_ element: AXUIElement) throws {
     else { throw WitnessError.press }
 }
 
+func report(_ message: String) {
+    FileHandle.standardError.write(Data((message + "\n").utf8))
+}
 func menuAction(_ app: AXUIElement, tray: Bool, quit: Bool = false) throws {
     // Both menu bars belong to the specific wallet PID. No system process receives actions.
     let bar = try childElement(app, (tray ? kAXExtrasMenuBarAttribute : kAXMenuBarAttribute) as CFString)
@@ -62,16 +65,34 @@ func menuAction(_ app: AXUIElement, tray: Bool, quit: Bool = false) throws {
         }) else { throw WitnessError.unavailable }
         menu = walletMenu
     }
+    let target = tray ? "Quit" : (quit ? "Quit Peacock Wallet" : "Connect browser apps securely…")
+    report("Selected wallet menu bar for " + target)
     try press(menu)
-    try press(try waitFor(menu, tray ? "Quit" : (quit ? "Quit Peacock Wallet" : "Connect browser apps securely…"), roles: ["AXMenuItem"]))
+    let deadline = Date().addingTimeInterval(8)
+    repeat {
+        if let item = locate(menu, label: target, roles: ["AXMenuItem"]) ?? locate(app, label: target, roles: ["AXMenuItem"]) {
+            report("Found wallet menu item: " + target)
+            try press(item)
+            report("Pressed wallet menu item: " + target)
+            return
+        }
+        Thread.sleep(forTimeInterval: 0.2)
+    } while Date() < deadline
+    report("Menu lookup failed; selected menu contains About=" + String(locate(menu,label:"About Peacock Wallet") != nil) + " Quit=" + String(locate(menu,label:"Quit Peacock Wallet") != nil))
+    throw WitnessError.timeout
 }
 
 func walletConfirmation(_ app: AXUIElement, proceed: Bool) throws {
+    report("Checking wallet-owned explanation")
     _ = try waitFor(app, "Connect browser apps securely")
+    report("Matched wallet confirmation title")
     _ = try waitFor(app, "Some browser apps use HTTPS to reach this wallet on your Mac. Continue to let macOS ask an administrator to trust the wallet’s local certificate.")
+    report("Matched wallet confirmation body")
     let later = try waitFor(app, "Not now", roles: ["AXButton"])
     let confirm = try waitFor(app, "Continue", roles: ["AXButton"])
+    report("Found both wallet choices")
     try press(proceed ? confirm : later)
+    report(proceed ? "Pressed wallet Continue" : "Pressed wallet Not now")
     if !proceed {
         let deadline = Date().addingTimeInterval(10)
         while locate(app, label: "Not now", roles: ["AXButton"]) != nil {
