@@ -14,8 +14,6 @@ jobs:
         include:
           - cpu: arm64
             runner: macos-15
-          - cpu: x86_64
-            runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:

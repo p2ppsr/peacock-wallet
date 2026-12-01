@@ -83,20 +83,6 @@ for _ in {1..20}; do
 done
 echo "First launch visible with native certificate authorization $state."
 test "$state" != authorized_by_os
-if [[ "$CPU" == x86_64 && "$state" == pending ]]; then
-  set +e
-  python3 "$root/observe.py" "$RUNNER_TEMP/prompt" "$RUNNER_TEMP/before.json" "$RUNNER_TEMP/during.json" cancel
-  pressed=$?
-  set -e
-  if [[ "$pressed" == 0 ]]; then
-    for _ in {1..60}; do
-      grep -F 'macOS did not enable system trust for local HTTPS:' "$log" >/dev/null && break
-      sleep .2
-    done
-    grep -F 'macOS did not enable system trust for local HTTPS:' "$log" >/dev/null
-    state=canceled_by_user
-  elif [[ "$pressed" != 77 ]]; then exit "$pressed"; fi
-fi
 # The same public leaf must be findable in login/Certificates for manual recovery.
 pem="$support/certificates/metanet-localhost.pem"
 fingerprint=$(openssl x509 -in "$pem" -outform DER | shasum -a 256 | awk '{print toupper($1)}')

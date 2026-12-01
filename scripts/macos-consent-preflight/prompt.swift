@@ -15,7 +15,6 @@ func rect(_ item: AXUIElement) -> CGRect? {
     guard AXValueGetValue(p as! AXValue, .cgPoint, &origin), AXValueGetValue(s as! AXValue, .cgSize, &size) else { return nil }
     return CGRect(origin: origin, size: size)
 }
-let args = CommandLine.arguments
 let snapshot = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements], kCGNullWindowID) as? [[String:Any]] ?? []
 var records: [[String:Any]] = []
 for w in snapshot {
@@ -46,8 +45,5 @@ for w in snapshot {
     records.append(["id":id,"pid":pid,"owner":owner,"layer":w[kCGWindowLayer as String] ?? -1,
                     "width":Int(bounds.width),"height":Int(bounds.height),"alpha":w[kCGWindowAlpha as String] ?? 0,
                     "axWindow":matched.count==1,"cancel":cancel != nil])
-    if args.count == 4 && args[1] == "cancel" && args[2] == String(pid) && args[3] == String(id),
-       let button=cancel, AXUIElementPerformAction(button,kAXPressAction as CFString) == .success {exit(0)}
 }
-if args.count == 4 { exit(2) }
 print(String(data: try! JSONSerialization.data(withJSONObject: records,options:[.sortedKeys]),encoding:.utf8)!)

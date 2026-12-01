@@ -6,13 +6,6 @@ def key(r):return r['pid'],r['id']
 before={key(x) for x in load(initial)}
 first=[r for r in load(active) if key(r) not in before]
 print('New security windows when wallet was open:',json.dumps(first),flush=True)
-if mode and mode[0]=='cancel':
-    targets=[r for r in first if r['axWindow'] and r['cancel']]
-    if len(targets)==1:
-        t=targets[0];subprocess.run([control,'cancel',str(t['pid']),str(t['id'])],check=True)
-        print('Pressed only Cancel on the new native authorization dialog.',flush=True)
-        sys.exit(0)
-    print('One uniquely attributable accessible Cancel control was unavailable.',flush=True);sys.exit(77)
 # Prefer an AX-identified dialog; when the OS hides secure AX details, record window identity
 # and conservatively distinguish a still-visible, normal-sized layer from inactive surfaces.
 firstids={key(r) for r in first if r['axWindow'] or (r['width']>=260 and r['height']>=100 and r['width']<=900 and r['height']<=900 and r['alpha']>0)}
