@@ -5,31 +5,206 @@ use security_framework::{
     base::Result as SecurityResult,
     certificate::SecCertificate,
     os::macos::keychain::SecKeychain,
-    trust_settings::{Domain, TrustSettings},
+    trust_settings::{Domain, TrustSettings, TrustSettingsForCertificate},
 };
 use security_framework_sys::base::{
     errSecDuplicateItem, errSecItemNotFound, errSecNoTrustSettings,
 };
 use std::{env, path::PathBuf};
 
-pub(super) fn start(served_certificate: Vec<u8>) -> std::io::Result<()> {
-    request_platform_trust(move || {
-        if let Err(err) = install(served_certificate) {
-            eprintln!("macOS did not enable system trust for local HTTPS: {err}");
-        }
-    })
+use std::sync::Mutex;
+use tauri::{menu::MenuItemBuilder, AppHandle, Manager};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+
+const ACTION_ID: &str = "connect-browser-apps";
+const LABEL: &str = "Connect browser apps securely…";
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+enum Request {
+    #[default]
+    Idle,
+    Confirming,
+    AwaitingMac,
+    QuitQueued,
+    Exiting,
 }
 
-fn install(served_certificate: Vec<u8>) -> Result<(), String> {
-    let cert = SecCertificate::from_der(&served_certificate).map_err(|e| e.to_string())?;
-    // Preserve any existing policy on this exact certificate, including an
-    // explicit denial or a restriction to a particular app or use.
-    for domain in [Domain::User, Domain::Admin] {
-        match TrustSettings::new(domain).tls_trust_settings_for_certificate(&cert) {
-            Ok(_) => return Ok(()),
-            Err(err) if err.code() == errSecItemNotFound || err.code() == errSecNoTrustSettings => {
+struct Setup {
+    certificate: Vec<u8>,
+    request: Mutex<Request>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Quit {
+    Now,
+    Explain,
+    Wait,
+}
+
+impl Request {
+    fn offer(&mut self) -> bool {
+        if *self != Self::Idle {
+            return false;
+        }
+        *self = Self::Confirming;
+        true
+    }
+
+    fn confirm(&mut self, confirmed: bool) -> bool {
+        if *self != Self::Confirming {
+            return false;
+        }
+        *self = if confirmed {
+            Self::AwaitingMac
+        } else {
+            Self::Idle
+        };
+        confirmed
+    }
+
+    fn quit(&mut self) -> Quit {
+        match self {
+            Self::Idle | Self::Confirming | Self::Exiting => {
+                *self = Self::Exiting;
+                Quit::Now
             }
-            Err(err) => return Err(err.to_string()),
+            Self::AwaitingMac => {
+                *self = Self::QuitQueued;
+                Quit::Explain
+            }
+            Self::QuitQueued => Quit::Wait,
+        }
+    }
+
+    fn finish(&mut self) -> bool {
+        match self {
+            Self::QuitQueued => {
+                *self = Self::Exiting;
+                true
+            }
+            Self::AwaitingMac => {
+                *self = Self::Idle;
+                false
+            }
+            _ => false,
+        }
+    }
+}
+
+pub(super) fn register(app: &AppHandle, certificate: Vec<u8>) -> Result<(), String> {
+    super::macos_quit::install(app).map_err(str::to_owned)?;
+    app.manage(Setup {
+        certificate,
+        request: Mutex::new(Request::Idle),
+    });
+    let menu = app.menu().ok_or("Missing macOS application menu")?;
+    let items = menu.items().map_err(|error| error.to_string())?;
+    let application = items
+        .first()
+        .and_then(|item| item.as_submenu())
+        .ok_or("Missing macOS application submenu")?;
+    let action = MenuItemBuilder::with_id(ACTION_ID, LABEL)
+        .build(app)
+        .map_err(|error| error.to_string())?;
+    application
+        .insert(&action, 1)
+        .map_err(|error| error.to_string())?;
+    app.on_menu_event(|app, event| {
+        if event.id() == ACTION_ID {
+            offer(app);
+        }
+    });
+    Ok(())
+}
+
+fn offer(app: &AppHandle) {
+    let setup = app.state::<Setup>();
+    if !setup
+        .request
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .offer()
+    {
+        return;
+    }
+    let app = app.clone();
+    app.dialog().message("Some browser apps use HTTPS to reach this wallet on your Mac. Continue to let macOS ask an administrator to trust the wallet’s local certificate.")
+        .title("Connect browser apps securely")
+        .buttons(MessageDialogButtons::OkCancelCustom("Continue".into(), "Not now".into()))
+        .show(move |confirmed| {
+            let setup = app.state::<Setup>();
+            if !setup.request.lock().unwrap_or_else(|e| e.into_inner()).confirm(confirmed) { return }
+            let certificate = setup.certificate.clone();
+            let worker_app = app.clone();
+            if request_platform_trust(move || {
+                let result = install(&certificate);
+                finished(&worker_app, result);
+            }).is_err() {
+                finished(&app, Err("Could not start the macOS request".into()));
+            }
+        });
+}
+
+pub(crate) fn defer_quit(app: &AppHandle) -> bool {
+    let Some(setup) = app.try_state::<Setup>() else {
+        return false;
+    };
+    let decision = setup
+        .request
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .quit();
+    if decision == Quit::Explain {
+        if let Some(window) = app.get_webview_window(crate::MAIN_WINDOW_NAME) {
+            let _ = window.unminimize();
+            let _ = window.show();
+        }
+        eprintln!("Waiting for the macOS certificate decision before quitting.");
+        app.dialog()
+            .message(
+                "Finish or cancel the macOS authorization. The wallet will quit when you’re done.",
+            )
+            .title("Quitting Peacock Wallet")
+            .show(|_| {});
+    }
+    decision != Quit::Now
+}
+
+fn finished(app: &AppHandle, result: Result<&'static str, String>) {
+    let message = result.unwrap_or_else(|err| {
+        eprintln!("macOS did not enable system trust for local HTTPS: {err}");
+        "Secure browser access was not enabled. You can keep using the wallet and try again from its menu."
+    });
+    let main_app = app.clone();
+    if let Err(error) = app.run_on_main_thread(move || {
+        let quit = main_app
+            .state::<Setup>()
+            .request
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .finish();
+        if quit {
+            main_app.exit(0);
+        } else {
+            main_app
+                .dialog()
+                .message(message)
+                .title("Secure browser access")
+                .show(|_| {});
+        }
+    }) {
+        eprintln!("Could not finish the local HTTPS request: {error}");
+    }
+}
+
+fn install(served_certificate: &[u8]) -> Result<&'static str, String> {
+    let cert = SecCertificate::from_der(served_certificate).map_err(|e| e.to_string())?;
+    // Keep an existing trust, use restriction or explicit denial on the exact leaf.
+    for domain in [Domain::User, Domain::Admin] {
+        if existing_policy(TrustSettings::new(domain).tls_trust_settings_for_certificate(&cert))
+            .map_err(|err| err.to_string())?
+        {
+            return Ok("This certificate already has a macOS trust setting. You can review it in Keychain Access.");
         }
     }
     let home = env::var_os("HOME").ok_or("Cannot locate the login keychain")?;
@@ -37,14 +212,25 @@ fn install(served_certificate: Vec<u8>) -> Result<(), String> {
         SecKeychain::open(PathBuf::from(home).join("Library/Keychains/login.keychain-db"))
             .map_err(|err| err.to_string())?;
     request_after_import(cert.add_to_keychain(Some(keychain)), || {
-        // SecTrustSettingsSetTrustSettings performs the interactive macOS
-        // authorization. The worker owns the call, so no helper survives quit.
         eprintln!("Requesting macOS authorization for local HTTPS certificate trust.");
         TrustSettings::new(Domain::Admin).set_trust_settings_always(&cert)?;
         eprintln!("macOS authorized the local HTTPS certificate.");
         Ok(())
     })
-    .map_err(|err| err.to_string())
+    .map_err(|err| err.to_string())?;
+    Ok("Secure browser access is enabled on this Mac.")
+}
+
+fn existing_policy(
+    result: SecurityResult<Option<TrustSettingsForCertificate>>,
+) -> SecurityResult<bool> {
+    match result {
+        Ok(_) => Ok(true),
+        Err(err) if err.code() == errSecItemNotFound || err.code() == errSecNoTrustSettings => {
+            Ok(false)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 fn request_after_import(
@@ -53,9 +239,9 @@ fn request_after_import(
 ) -> SecurityResult<()> {
     match import {
         Ok(()) => request(),
-        // An earlier import may have been followed by Cancel. Keep that choice
-        // on future launches; the user can change this certificate in Keychain Access.
-        Err(err) if err.code() == errSecDuplicateItem => Ok(()),
+        // A new, explicit request can retry a previously canceled setup. A
+        // recorded trust policy was already preserved above.
+        Err(err) if err.code() == errSecDuplicateItem => request(),
         Err(err) => Err(err),
     }
 }
@@ -65,6 +251,64 @@ mod tests {
     use super::*;
     use security_framework::base::Error;
     use std::cell::Cell;
+
+    #[test]
+    fn normal_launch_and_declined_wallet_offer_do_not_request_macos_authorization() {
+        assert_eq!(Request::default().quit(), Quit::Now);
+        let mut request = Request::default();
+        assert!(request.offer());
+        assert!(!request.offer());
+        assert!(!request.confirm(false));
+        assert_eq!(request, Request::Idle);
+        assert!(!request.confirm(true));
+        assert!(request.offer());
+        assert_eq!(request.quit(), Quit::Now);
+        assert!(
+            !request.confirm(true),
+            "a late Continue after Quit must not start an OS prompt"
+        );
+    }
+
+    #[test]
+    fn approval_or_cancellation_finishes_one_queued_quit_and_allows_deliberate_retry() {
+        let mut request = Request::default();
+        assert!(request.offer());
+        assert!(request.confirm(true));
+        assert!(!request.offer());
+        assert_eq!(request.quit(), Quit::Explain);
+        assert_eq!(request.quit(), Quit::Wait);
+        assert!(request.finish());
+        assert!(!request.finish());
+        assert_eq!(request.quit(), Quit::Now);
+        assert!(
+            !request.offer(),
+            "the queued quit must be honored exactly once"
+        );
+        let mut another_session = Request::default();
+        assert!(another_session.offer());
+        assert!(another_session.confirm(true));
+        assert!(!another_session.finish());
+        assert!(another_session.offer());
+    }
+
+    #[test]
+    fn preserves_existing_trust_restrictions_and_explicit_denials() {
+        for policy in [
+            None,
+            Some(TrustSettingsForCertificate::TrustRoot),
+            Some(TrustSettingsForCertificate::Deny),
+        ] {
+            assert!(existing_policy(Ok(policy)).unwrap());
+        }
+        for missing in [errSecItemNotFound, errSecNoTrustSettings] {
+            assert!(!existing_policy(Err(Error::from_code(missing))).unwrap());
+        }
+        let inaccessible = Error::from_code(security_framework_sys::base::errSecAuthFailed);
+        assert_eq!(
+            existing_policy(Err(inaccessible)).unwrap_err().code(),
+            inaccessible.code()
+        );
+    }
 
     #[test]
     fn asks_for_admin_consent_once_after_a_new_import_and_propagates_a_decline() {
@@ -77,9 +321,11 @@ mod tests {
         assert_eq!(requests.get(), 1);
         assert_eq!(result.unwrap_err().code(), denied.code());
         let result = request_after_import(Err(Error::from_code(errSecDuplicateItem)), || {
-            panic!("a previously imported certificate must not trigger repeated authorization")
+            requests.set(requests.get() + 1);
+            Ok(())
         });
         assert!(result.is_ok());
+        assert_eq!(requests.get(), 2);
         let result = request_after_import(Err(denied), || panic!("the import failed"));
         assert_eq!(result.unwrap_err().code(), denied.code());
     }
