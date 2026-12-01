@@ -150,15 +150,18 @@ def check_bridge(url, context=None):
 
 
 class TrustDecision:
-    """Keep two booleans only, discarding all native output as it is read."""
+    """Record known phase markers and discard native output as it is read."""
     def __init__(self):
         self.requested = threading.Event()
         self.completed = threading.Event()
+        self.quit_deferred = threading.Event()
 
     def observe(self, pipe):
         for line in iter(lambda: pipe.readline(4096), b""):
             if b"Requesting macOS authorization for local HTTPS certificate trust." in line:
                 self.requested.set()
+            elif b"Waiting for the macOS certificate decision before quitting." in line:
+                self.quit_deferred.set()
             elif (b"macOS authorized the local HTTPS certificate." in line or
                   b"macOS did not enable system trust for local HTTPS:" in line):
                 self.completed.set()
@@ -169,22 +172,55 @@ def consent_windows(helper, env):
     return {value for value in report.splitlines() if value.isdigit()}
 
 
-def quit_with_pending_consent(helper, process, decision, env):
-    # The current application asks Security.framework in-process. No certutil/security
-    # child PID represents the authorization. Pair its own pending request with the OS window.
-    windows = consent_windows(helper, env)
-    require(decision.requested.is_set() and not decision.completed.is_set() and windows,
-            "Pending native authorization was not observed")
-    with phase("Normal wallet quit"):
-        quiet([helper, "quit", str(process.pid)], env=env)
+def require_quiet_mac(helper, decision, env):
+    require(not decision.requested.is_set() and not decision.completed.is_set(),
+            "Wallet initiated authorization before a user requested a secure connection")
+    require(not consent_windows(helper, env), "Unexpected native authorization window")
+
+
+def wallet_control(helper, operation, process, env):
+    try:
+        quiet([helper, operation, str(process.pid)], env=env)
+    except subprocess.CalledProcessError as error:
+        if error.returncode == 77:
+            raise CheckFailure("Hosted accessibility permission unavailable") from None
+        raise CheckFailure("Mac wallet control unavailable: " + operation) from None
+
+
+def ordinary_mac_quit(helper, process, decision, env):
+    require_quiet_mac(helper, decision, env)
+    with phase("Normal wallet quit without authorization"):
+        wallet_control(helper, "quit", process, env)
         require(process.wait(timeout=12) == 0, "Normal wallet quit failed")
-    deadline = time.monotonic() + 8
-    while windows.intersection(consent_windows(helper, env)):
-        require(time.monotonic() < deadline, "Wallet authorization dialog survived ordinary quit")
+    require_quiet_mac(helper, decision, env)
+
+
+def explicit_mac_request(helper, process, decision, env, route):
+    require(route in ("system", "tray"), "Unknown Mac quit route")
+    require_quiet_mac(helper, decision, env)
+    wallet_control(helper, "connect", process, env)
+    wallet_control(helper, "not-now", process, env)
+    require_quiet_mac(helper, decision, env)
+    wallet_control(helper, "connect", process, env)
+    wallet_control(helper, "confirm", process, env)
+    deadline = time.monotonic() + 30
+    while True:
+        require(process.poll() is None, "Wallet closed during explicit authorization")
+        require(not decision.completed.is_set(), "No pending user decision available on this runner")
+        windows = consent_windows(helper, env)
+        if decision.requested.is_set() and windows:
+            break
+        require(time.monotonic() < deadline, "Explicit user authorization was not observed")
         time.sleep(0.25)
+    wallet_control(helper, "quit" if route == "system" else "tray-quit", process, env)
+    wallet_control(helper, "quit-guidance", process, env)
+    require(decision.quit_deferred.wait(timeout=2) and process.poll() is None and not decision.completed.is_set(),
+            "Wallet did not defer quit")
+    require(bool(windows.intersection(consent_windows(helper, env))),
+            "Original macOS authorization no longer pending")
 
 
-def exercise(root, role):
+def exercise(root, role, *, explicit=False):
     installed = root / "installed"
     state = json.loads((root / "verified.json").read_text())
     require(state["role"] == role and state["source"] == os.environ["RELEASE_SOURCE"], "Wrong installation")
@@ -193,6 +229,11 @@ def exercise(root, role):
     require(not (root / "candidate").exists() and not (root / "config").exists(), "Decrypted inputs remain")
     for port in (3301, 3321, 2121):
         with phase("Local wallet bridge ports already in use"), socket.socket() as sock:
+            if explicit:
+                # TIME_WAIT may outlive the verified app after a clean first quit.
+                with socket.socket() as probe:
+                    require(probe.connect_ex(("127.0.0.1", port)) != 0, "Earlier wallet bridge still running")
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             sock.bind(("127.0.0.1", port))
     if role == "linux-x86_64":
         home = root / "profile"
@@ -201,8 +242,14 @@ def exercise(root, role):
     else:
         home = Path.home()
         data = home / "Library/Application Support" / IDENTIFIER
-    require(not data.exists(), "Disposable profile must be empty")
     cert = data / "certificates/metanet-localhost.pem"
+    checkpoint = root / "clean-quit.json"
+    if explicit:
+        require(role.startswith("macos-") and checkpoint.is_file(), "Missing qualified Mac first launch")
+        prior = json.loads(checkpoint.read_text())
+        require(prior == {"candidate": state, "certificate": read_hash(cert)}, "Returning Mac profile changed")
+    else:
+        require(not data.exists(), "Disposable profile must be empty")
     env = runtime_env(home, role)
     scripts = Path(__file__).resolve().parent
     mac = role.startswith("macos-")
@@ -215,13 +262,9 @@ def exercise(root, role):
     if mac:
         threading.Thread(target=decision.observe, args=(process.stdout,), daemon=True).start()
     try:
-        if role.startswith("macos-"):
-            try:
-                quiet([helper, "navigate", str(process.pid)], env=env)
-            except subprocess.CalledProcessError as error:
-                if error.returncode == 77:
-                    raise CheckFailure("Hosted accessibility permission unavailable") from None
-                raise CheckFailure("Mac native recovery navigation") from None
+        if mac:
+            wallet_control(helper, "navigate", process, env)
+            require_quiet_mac(helper, decision, env)
         else:
             with phase("Linux native recovery navigation"):
                 quiet(["/usr/bin/python3", "-B", scripts / "linux-qa-controls.py", str(process.pid)], env=env)
@@ -238,19 +281,29 @@ def exercise(root, role):
                 if time.monotonic() >= deadline:
                     raise
                 time.sleep(1)
-        if mac:
-            quit_with_pending_consent(helper, process, decision, env)
+        if explicit:
+            explicit_mac_request(helper, process, decision, env, os.environ["MAC_QA_QUIT_ROUTE"])
+            print("The wallet requested authorization only after the menu action, stayed open on Quit "
+                  "and showed the instruction to finish or cancel. A person's decision and subsequent exit "
+                  "remain unwitnessed.")
+        elif mac:
+            ordinary_mac_quit(helper, process, decision, env)
+            checkpoint.write_text(json.dumps({"candidate": state, "certificate": read_hash(cert)}))
+            print("Fresh Mac launch, recovery, both bridges and normal quit passed without authorization.")
+        else:
+            print("Exact installed wallet opened recovery, returned to sign-in and passed HTTP and verified HTTPS.")
     finally:
-        if process.poll() is None:
+        # An unresolved Apple dialog belongs to the person at the keyboard. Do not send a
+        # termination signal to simulate their decision. The dedicated hosted VM is discarded.
+        pending = mac and decision.requested.is_set() and not decision.completed.is_set()
+        if process.poll() is None and not pending and not explicit:
             os.killpg(process.pid, signal.SIGTERM)
             try:
                 process.wait(timeout=6)
             except subprocess.TimeoutExpired:
                 os.killpg(process.pid, signal.SIGKILL)
                 process.wait(timeout=5)
-        if role.startswith("macos-") and data.is_dir() and not data.is_symlink():
-            shutil.rmtree(data)
-    print("Exact installed wallet opened recovery, returned to sign-in and passed HTTP and verified HTTPS.")
+
 
 
 if __name__ == "__main__":
@@ -268,6 +321,9 @@ if __name__ == "__main__":
         elif sys.argv[1:] == ["exercise"]:
             with phase("Installed customer journey"):
                 exercise(root, role)
+        elif sys.argv[1:] == ["explicit-https"] and role.startswith("macos-"):
+            with phase("Explicit Mac local HTTPS journey"):
+                exercise(root, role, explicit=True)
         else:
             raise CheckFailure("Unknown native QA operation")
     except CheckFailure as error:

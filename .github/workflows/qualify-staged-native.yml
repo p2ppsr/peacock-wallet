@@ -9,6 +9,12 @@ on:
         required: true
         type: choice
         options: [macos-arm64, macos-x64, linux-x86_64]
+      mac_quit_route:
+        description: Quit route to exercise with an explicitly opened macOS request
+        required: false
+        default: system
+        type: choice
+        options: [system, tray]
       artifact_id: {description: Reviewed encrypted artifact ID, required: true, type: string}
       archive_digest: {description: Reviewed outer SHA-256, required: true, type: string}
 permissions:
@@ -86,6 +92,11 @@ jobs:
           else
             python3 -B scripts/release/native-qa.py exercise
           fi
+      - name: Check explicit secure browser connection and deferred Mac quit
+        if: startsWith(inputs.role, 'macos-')
+        env:
+          MAC_QA_QUIT_ROUTE: ${{ inputs.mac_quit_route || 'system' }}
+        run: python3 -B scripts/release/native-qa.py explicit-https
       - name: Remove ephemeral candidate and profile
         if: always()
         shell: bash
