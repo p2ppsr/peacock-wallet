@@ -1,3 +1,4 @@
+import { useSingleAccessDecision } from '../../hooks/useSingleAccessDecision'
 import { useContext, useState, useEffect, useMemo } from 'react'
 import { DialogContent, DialogActions, Button, Typography, Stack, CircularProgress } from '@mui/material'
 import CustomDialog from '../CustomDialog'
@@ -21,7 +22,6 @@ const CertificateAccessHandler = () => {
   const { certificateRequests, advanceCertificateQueue, managers, settings, network } = useContext(WalletContext)
   const { certificateAccessModalOpen } = useContext(UserContext)
 
-  const [granting, setGranting] = useState(false)
   const [denying, setDenying] = useState(false)
   const [certName, setCertName] = useState<string | null>(null)
 
@@ -31,6 +31,7 @@ const CertificateAccessHandler = () => {
   )
 
   const handleDeny = async () => {
+    if (granting) return
     if (!certificateRequests.length) return
     try {
       setDenying(true)
@@ -43,18 +44,7 @@ const CertificateAccessHandler = () => {
     }
   }
 
-  const handleGrant = async () => {
-    if (!certificateRequests.length) return
-    const { requestID, originator } = certificateRequests[0] as CertificateAccessRequest
-    try {
-      setGranting(true)
-      await managers.permissionsManager?.grantPermission({ requestID })
-      window.dispatchEvent(new CustomEvent('cert-access-changed', { detail: { op: 'grant', originator } }))
-    } finally {
-      setGranting(false)
-      advanceCertificateQueue()
-    }
-  }
+  const { grant, busy: granting } = useSingleAccessDecision(managers.permissionsManager, certificateRequests[0], advanceCertificateQueue, 'cert-access-changed')
 
   const currentRequest = certificateRequests[0] as CertificateAccessRequest | undefined
 
@@ -159,8 +149,9 @@ const CertificateAccessHandler = () => {
           No, keep blocked
         </Button>
 
-        <Button onClick={handleGrant} variant="contained" color="primary" disabled={granting || denying}>
-          {granting ? <CircularProgress size={18} /> : 'Allow this app'}
+        <Button disabled={granting} variant="outlined" onClick={() => void grant(true)}>Save access…</Button>
+        <Button onClick={() => void grant(false)} variant="contained" color="primary" disabled={granting || denying}>
+          {granting ? <CircularProgress size={18} /> : 'Allow once'}
         </Button>
       </DialogActions>
     </CustomDialog>

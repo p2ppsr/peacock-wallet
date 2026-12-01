@@ -1,3 +1,4 @@
+import { PermissionFeeDialog } from './components/PermissionFeeDialog'
 import React, { Suspense, lazy } from 'react'
 import { WalletContextProvider } from './WalletContext'
 import { HashRouter as Router, Routes, Route } from 'react-router-dom'
@@ -63,6 +64,7 @@ const UserInterface: React.FC<UserInterfaceProps> = ({ onWalletReady, nativeHand
                 <BasketAccessHandler />
                 <CertificateAccessHandler />
                 <ProtocolPermissionHandler />
+                <PermissionFeeDialog />
                 <SpendingAuthorizationHandler />
                 <ThemedToastContainer />
                 <GroupPermissionHandler />

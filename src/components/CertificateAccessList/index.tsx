@@ -100,14 +100,10 @@ const CertificateAccessList = ({
     if (!managers?.permissionsManager) return
     if (!tokens.length) return
 
-    try {
-      const pmAny = managers.permissionsManager as any
-      if (typeof pmAny?.revokePermissions === 'function') {
-        await pmAny.revokePermissions(tokens)
-        return
-      }
-    } catch (error) {
-      console.error('bulk revokePermissions failed, falling back to per-token revoke:', error)
+    const pmAny = managers.permissionsManager as any
+    if (typeof pmAny?.revokePermissions === 'function') {
+      await pmAny.revokePermissions(tokens)
+      return
     }
 
     let i = 0

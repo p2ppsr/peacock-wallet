@@ -1,3 +1,4 @@
+import { useSingleAccessDecision } from '../../hooks/useSingleAccessDecision'
 import { useContext, useEffect, useMemo, useState } from 'react'
 import { DialogContent, DialogActions, Button, Stack, Typography } from '@mui/material'
 import CustomDialog from '../CustomDialog/index'
@@ -48,6 +49,7 @@ const ProtocolPermissionHandler = () => {
 
   // Handle denying the top request in the queue
   const handleDeny = () => {
+    if (granting) return
     if (protocolRequests.length > 0) {
       managers.permissionsManager?.denyPermission(protocolRequests[0].requestID)
     }
@@ -55,14 +57,7 @@ const ProtocolPermissionHandler = () => {
   }
 
   // Handle granting the top request in the queue
-  const handleGrant = () => {
-    if (protocolRequests.length > 0) {
-      managers.permissionsManager?.grantPermission({
-        requestID: protocolRequests[0].requestID
-      })
-    }
-    advanceProtocolQueue()
-  }
+  const { grant, busy: granting } = useSingleAccessDecision(managers.permissionsManager, protocolRequests[0], advanceProtocolQueue, 'protocol-permissions-changed')
 
   const currentPerm = protocolRequests[0]
   // Get permission type document
@@ -193,14 +188,13 @@ const ProtocolPermissionHandler = () => {
         >
           No, keep blocked
         </Button>
+        <Button disabled={granting} variant="outlined" onClick={() => void grant(true)}>Save access…</Button>
         <Button
-          onClick={handleGrant}
+          disabled={granting} onClick={() => void grant(false)}
           variant="contained"
           color="primary"
           sx={{ minWidth: 140 }}
-        >
-          Allow this app
-        </Button>
+        >Allow once</Button>
       </DialogActions>
     </CustomDialog>
   )

@@ -1,3 +1,4 @@
+import { verifySavedLimit } from '../permissionFeeConsent';
 import {
   Dialog, DialogTitle, DialogContent, DialogContentText,
   DialogActions, Button, Typography, LinearProgress,
@@ -246,6 +247,14 @@ export const SpendingAuthorizationList: FC<Props> = ({
   // --------------------------------------------------------------------------
   //   MUTATIONS
   // --------------------------------------------------------------------------
+  const readBackLimit = async (amount: number) => {
+    for (const delay of [0, 300, 1000, 2500]) {
+      if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+      if (await verifySavedLimit(managers.permissionsManager, app, amount)) return true;
+    }
+    return false;
+  };
+
   const createSpendingAuthorization = async (limitValue: number) => {
     setBusy(b => ({ ...b, create: true }));
     try {
@@ -260,7 +269,9 @@ export const SpendingAuthorizationList: FC<Props> = ({
         seekPermission: true,
       });
       setBusy(b => ({ ...b, create: false, waitingForAuth: true }));
-      await new Promise(res => setTimeout(res, 6000));
+      // Releasing the app request can precede the durable write. Poll only read operations.
+      const saved = await readBackLimit(sats);
+      if (!saved) toast.warning('The monthly limit has not been confirmed. Check Manage App before trying again.');
       SPENDING_CACHE.delete(cacheKey);
       await refreshAuthorizations();
       setIsEditingLimit(false);
@@ -283,7 +294,11 @@ export const SpendingAuthorizationList: FC<Props> = ({
       await managers.permissionsManager.revokePermission(authorization);
       SPENDING_CACHE.delete(cacheKey);
       await refreshAuthorizations();
-      await new Promise(res => setTimeout(res, 2000));
+      const remaining = await managers.permissionsManager.listSpendingAuthorizations({ originator: app });
+      if (remaining.some(token => token.txid === authorization.txid && token.outputIndex === authorization.outputIndex)) {
+        toast.warning('Revocation has not been confirmed. Check Manage App before setting another limit.');
+        return;
+      }
       await createSpendingAuthorization(limitValue);
     } catch (e: unknown) {
       toast.error(`Failed to update spending authorization: ${e instanceof Error ? e.message : 'unknown error'}`);
@@ -315,7 +330,8 @@ export const SpendingAuthorizationList: FC<Props> = ({
         reason: 'Increase spending limit',
         seekPermission: true,
       });
-      await new Promise(res => setTimeout(res, 2300));
+      const saved = await readBackLimit(sats);
+      if (!saved) toast.warning('The changed limit has not been confirmed. Check Manage App before trying again.');
       SPENDING_CACHE.delete(cacheKey);
       await refreshAuthorizations();
       setIsEditingLimit(false);
@@ -509,7 +525,9 @@ export const SpendingAuthorizationList: FC<Props> = ({
                     '& input[type=number]::-webkit-inner-spin-button': { WebkitAppearance: 'none', margin: 0 }
                   }}
                 />
-                  {isEditingLimit && tempLimit !== originalLimit && (
+                  {isEditingLimit && tempLimit !== originalLimit && (<>
+                    {Number(tempLimit) >= 0 && inputToSats(Number(tempLimit)) < authorizedAmount &&
+                      <Typography variant="caption" role="status">Lowering the limit first revokes the old limit, then saves the new one. Each change may cost sats. If you stop in between, the old limit is already removed.</Typography>}
                     <Button
                       onClick={() => { updateSpendingAuthorization() }}
                       disabled={busy.renewLimit || !tempLimit || (unit.kind === 'fiat' && !fiatRatesReady)}
@@ -523,7 +541,7 @@ export const SpendingAuthorizationList: FC<Props> = ({
                     >
                       {busy.renewLimit ? (<><CircularProgress size={16} sx={{ mr: 1 }} />Updating…</>) : 'Submit'}
                     </Button>
-                  )}
+                  </>)}
                 </Box>
               </Box>
 

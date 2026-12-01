@@ -1,3 +1,4 @@
+import { DeviceAppAccess } from '../../../components/DeviceAppAccess';
 import { useCallback, useEffect, useMemo, useState, useContext } from 'react';
 import {
   Box,
@@ -140,13 +141,9 @@ const AppAccess = () => {
     if (!managers?.permissionsManager) return [];
     if (!tokens.length) return [];
 
-    try {
-      const pmAny = managers.permissionsManager as any;
-      if (typeof pmAny?.revokePermissions === 'function') {
-        return await pmAny.revokePermissions(tokens);
-      }
-    } catch (error) {
-      console.error('bulk revokePermissions failed, falling back to per-token revoke:', error);
+    const pmAny = managers.permissionsManager as any;
+    if (typeof pmAny?.revokePermissions === 'function') {
+      return await pmAny.revokePermissions(tokens);
     }
 
     let i = 0;
@@ -457,6 +454,7 @@ const AppAccess = () => {
         />
       </Box>
 
+      <DeviceAppAccess key={originator} origin={originator} />
       {lgUp ? (
         <Box sx={{ display: 'flex', gap: 3, alignItems: 'flex-start' }}>
           <Stack spacing={3} sx={{ flex: 1, minWidth: 0 }}>

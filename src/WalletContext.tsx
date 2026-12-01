@@ -1,3 +1,5 @@
+import { authenticatedWalletProfile } from './authenticatedWalletProfile'
+import { reviewFundedPermissionChanges } from './permissionFeeConsent'
 import { DEVICE_BACKUP_PREFERENCES_KEY, loadDeviceBackupPreferences, saveDeviceBackupPreferences, resolveBackupPreferences, reconcileBackupPreferences, missingPreferredBackups, type DeviceBackupPreferences, type ResolvedBackupPreferences } from './walletStoragePreferences'
 import { invoke } from '@tauri-apps/api/core'
 import { PortabilityError, type ArchiveSource } from './walletPortability'
@@ -233,12 +235,12 @@ export interface WalletContextValue {
   spendingRequests: SpendingRequest[]
   groupPermissionRequests: GroupPermissionRequest[]
   counterpartyPermissionRequests: CounterpartyPermissionRequest[]
-  advanceBasketQueue: () => void
-  advanceCertificateQueue: () => void
-  advanceProtocolQueue: () => void
-  advanceSpendingQueue: () => void
-  advanceGroupQueue: () => void
-  advanceCounterpartyPermissionQueue: () => void
+  advanceBasketQueue: (requestID?: string) => void
+  advanceCertificateQueue: (requestID?: string) => void
+  advanceProtocolQueue: (requestID?: string) => void
+  advanceSpendingQueue: (requestID?: string) => void
+  advanceGroupQueue: (requestID?: string) => void
+  advanceCounterpartyPermissionQueue: (requestID?: string) => void
   recentApps: any[]
   clients: {
     registryFromWallet: RegistryClient | null
@@ -1664,6 +1666,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
       }
 
       // Store in window for debugging
+      reviewFundedPermissionChanges(permissionsManager);
       (window as any).permissionsManager = permissionsManager;
       newManagers.permissionsManager = permissionsManager;
 
@@ -2477,46 +2480,25 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
     storageProfileChangingRef.current = false
   }, [managers.storageConnections]);
 
-  // Automatically set active profile when wallet manager becomes available
   useEffect(() => {
-    const wallet = managers?.walletManager as any;
-    if (!wallet?.authenticated) {
+    let current = true
+    const wallet = managers.walletManager
+    const scope = storageScopeRef.current
+    if (!wallet?.authenticated || !scope) {
       setActiveProfile(null)
-      return
+      return undefined
     }
-
-    if (typeof wallet?.listProfiles === 'function') {
-      const profiles = wallet.listProfiles()
-      const profileToSet = profiles.find((p: any) => p.active) || profiles[0]
-      if (profileToSet?.id) {
-        setActiveProfile(profileToSet)
-        return
-      }
-    }
-
-    try {
-      const { keyHex } = reconcileStoredKeyMaterial()
-      if (!keyHex) {
+    setActiveProfile(previous => previous?.identityKey === scope.identityKey ? previous : null)
+    void authenticatedWalletProfile(wallet, adminOriginator, scope.identityKey).then(profile => {
+      if (current && scope === storageScopeRef.current) setActiveProfile(profile)
+    }).catch(() => {
+      if (current) {
         setActiveProfile(null)
-        return
+        toast.error('Couldn’t verify the active wallet. Reopen the wallet before sending.')
       }
-
-      const keyBytes = Utils.toArray(keyHex, 'hex')
-      const deriver = new CachedKeyDeriver(new PrivateKey(keyBytes))
-      const identityKeyHex = deriver.identityKey
-      const derivedProfile: WalletProfile = {
-        id: Utils.toArray(identityKeyHex, 'hex'),
-        name: 'default',
-        createdAt: Date.now(),
-        active: true,
-        identityKey: identityKeyHex as any
-      }
-      setActiveProfile(derivedProfile)
-    } catch (error) {
-      console.error('Failed to derive profile from stored key:', error)
-      setActiveProfile(null)
-    }
-  }, [managers?.walletManager?.authenticated])
+    })
+    return () => { current = false }
+  }, [managers.walletManager, managers.walletManager?.authenticated, managers.wallet, adminOriginator])
 
   // Track recent origins to prevent duplicate updates in a short time period
   const recentOriginsRef = useRef<Map<string, number>>(new Map());
@@ -2671,7 +2653,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
       }
 
       try {
-        const interceptorWallet = new RequestInterceptorWallet(wallet, encodedProfileId, updateRecentAppWrapper);
+        const interceptorWallet = new RequestInterceptorWallet(wallet, encodedProfileId, updateRecentAppWrapper, localStorage);
         const inspector: WalletBridgeInspector = {
           getPermissionBaseline: async (originator: string) => {
             const permissionsManager = permissionsManagerRef.current
@@ -2744,8 +2726,9 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
   }, [adminOriginator, managers?.permissionsManager])
 
   // Pop the first request from the basket queue, close if empty, relinquish focus if needed
-  const advanceBasketQueue = () => {
+  const advanceBasketQueue = (requestID?: string) => {
     setBasketRequests(prev => {
+      if (requestID !== undefined && prev[0]?.requestID !== requestID) return prev
       const newQueue = prev.slice(1)
       if (newQueue.length === 0) {
         setBasketAccessModalOpen(false)
@@ -2759,8 +2742,9 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
   }
 
   // Pop the first request from the certificate queue, close if empty, relinquish focus if needed
-  const advanceCertificateQueue = () => {
+  const advanceCertificateQueue = (requestID?: string) => {
     setCertificateRequests(prev => {
+      if (requestID !== undefined && prev[0]?.requestID !== requestID) return prev
       const newQueue = prev.slice(1)
       if (newQueue.length === 0) {
         setCertificateAccessModalOpen(false)
@@ -2774,8 +2758,9 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
   }
 
   // Pop the first request from the protocol queue, close if empty, relinquish focus if needed
-  const advanceProtocolQueue = () => {
+  const advanceProtocolQueue = (requestID?: string) => {
     setProtocolRequests(prev => {
+      if (requestID !== undefined && prev[0]?.requestID !== requestID) return prev
       const newQueue = prev.slice(1)
       if (newQueue.length === 0) {
         setProtocolAccessModalOpen(false)
@@ -2789,8 +2774,9 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
   }
 
   // Pop the first request from the spending queue, close if empty, relinquish focus if needed
-  const advanceSpendingQueue = () => {
+  const advanceSpendingQueue = (requestID?: string) => {
     setSpendingRequests(prev => {
+      if (requestID !== undefined && prev[0]?.requestID !== requestID) return prev
       const newQueue = prev.slice(1)
       if (newQueue.length === 0) {
         setSpendingAuthorizationModalOpen(false)
@@ -2804,8 +2790,9 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
   }
 
   // Pop the first request from the group permission queue, close if empty, relinquish focus if needed
-  const advanceGroupQueue = () => {
+  const advanceGroupQueue = (requestID?: string) => {
     setGroupPermissionRequests(prev => {
+      if (requestID !== undefined && prev[0]?.requestID !== requestID) return prev
       const newQueue = prev.slice(1)
       if (newQueue.length === 0) {
         setGroupPhaseSafe('idle')
@@ -2820,8 +2807,9 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
     })
   }
 
-  const advanceCounterpartyPermissionQueue = () => {
+  const advanceCounterpartyPermissionQueue = (requestID?: string) => {
     setCounterpartyPermissionRequests(prev => {
+      if (requestID !== undefined && prev[0]?.requestID !== requestID) return prev
       const newQueue = prev.slice(1)
       if (newQueue.length === 0) {
         setCounterpartyPermissionModalOpen(false)

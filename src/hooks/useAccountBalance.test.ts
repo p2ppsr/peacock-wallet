@@ -1,0 +1,107 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { sdk as WalletToolboxSdk } from '@bsv/wallet-toolbox-client'
+
+const harness = vi.hoisted(() => ({
+  context: {} as { managers?: { wallet: { listOutputs: ReturnType<typeof vi.fn> } }, adminOriginator?: string },
+  effects: [] as Array<() => void | (() => void)>,
+  setters: [] as Array<ReturnType<typeof vi.fn>>
+}))
+vi.mock('../WalletContext', () => ({ WalletContext: {} }))
+vi.mock('react', () => ({
+  useCallback: (callback: unknown) => callback,
+  useContext: () => harness.context,
+  useEffect: (effect: () => void | (() => void)) => { harness.effects.push(effect) },
+  useRef: (initial: unknown) => ({ current: initial }),
+  useState: (initial: unknown) => {
+    const setter = vi.fn()
+    harness.setters.push(setter)
+    return [initial, setter]
+  }
+}))
+import { balanceStatus, useAccountBalance } from './useAccountBalance'
+
+beforeEach(() => {
+  harness.context = { managers: { wallet: { listOutputs: vi.fn(async () => ({ totalOutputs: 1234, outputs: [] })) } }, adminOriginator: 'wallet.internal' }
+  harness.effects = []
+  harness.setters = []
+})
+
+describe('dashboard account balance', () => {
+  it('uses one storage balance request when the response contains no outputs', async () => {
+    await useAccountBalance().refresh()
+    expect(harness.context.managers!.wallet.listOutputs).toHaveBeenCalledExactlyOnceWith(
+      { basket: WalletToolboxSdk.specOpWalletBalance }, 'wallet.internal'
+    )
+    expect(harness.setters[0]).toHaveBeenCalledWith(1234)
+    expect(harness.setters[1]).toHaveBeenCalledWith(false)
+  })
+
+  it('does not overlap a slow refresh with another focus/manual refresh', async () => {
+    let resolve!: (value: { totalOutputs: number, outputs: [] }) => void
+    harness.context.managers!.wallet.listOutputs.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+    const balance = useAccountBalance()
+    const pending = balance.refresh()
+    await balance.refresh()
+    expect(harness.context.managers!.wallet.listOutputs).toHaveBeenCalledTimes(1)
+    resolve({ totalOutputs: 7, outputs: [] })
+    await pending
+    await balance.refresh()
+    expect(harness.context.managers!.wallet.listOutputs).toHaveBeenCalledTimes(2)
+  })
+
+  it('discards a response after the hook is unmounted', async () => {
+    let resolve!: (value: { totalOutputs: number, outputs: [] }) => void
+    harness.context.managers!.wallet.listOutputs.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+    const balance = useAccountBalance()
+    const pending = balance.refresh()
+    const cleanup = harness.effects[0]()
+    if (typeof cleanup === 'function') cleanup()
+    resolve({ totalOutputs: 7, outputs: [] })
+    await pending
+    expect(harness.setters[0]).not.toHaveBeenCalled()
+  })
+
+  it('revalidates once after a wallet write invalidates an in-flight balance request', async () => {
+    const events = new EventTarget()
+    vi.stubGlobal('window', events)
+    let resolve!: (value: { totalOutputs: number, outputs: [] }) => void
+    harness.context.managers!.wallet.listOutputs.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+    const balance = useAccountBalance()
+    const cleanup = harness.effects[1]()
+    const pending = balance.refresh()
+    events.dispatchEvent(new Event('wallet-balance-updated'))
+    events.dispatchEvent(new Event('wallet-balance-updated'))
+    expect(harness.context.managers!.wallet.listOutputs).toHaveBeenCalledTimes(1)
+    resolve({ totalOutputs: 7, outputs: [] })
+    await pending
+    await Promise.resolve()
+    expect(harness.context.managers!.wallet.listOutputs).toHaveBeenCalledTimes(2)
+    expect(harness.setters[0]).toHaveBeenLastCalledWith(1234)
+    if (typeof cleanup === 'function') cleanup()
+    vi.unstubAllGlobals()
+  })
+
+  it('allows retry after a failed balance request without publishing a partial balance', async () => {
+    harness.context.managers!.wallet.listOutputs.mockRejectedValueOnce(new Error('offline'))
+    const balance = useAccountBalance()
+    await balance.refresh()
+    expect(harness.setters[0]).not.toHaveBeenCalled()
+    await balance.refresh()
+    expect(harness.setters[0]).toHaveBeenCalledWith(1234)
+  })
+
+  it('finishes loading without requests when balance fetching is disabled', async () => {
+    await useAccountBalance(false).refresh()
+    expect(harness.context.managers!.wallet.listOutputs).not.toHaveBeenCalled()
+    expect(harness.setters[1]).toHaveBeenCalledWith(false)
+  })
+})
+
+describe('available balance during a wallet request', () => {
+  it('retains the previously available amount alongside an observed zero while a request is open', () => {
+    expect(balanceStatus(0, 73, true, false)).toBe('Previously available: 73 sats. An open request may temporarily reserve funds.')
+    expect(balanceStatus(73, 73, false, false)).toBe('')
+    expect(balanceStatus(null, 73, true, false)).toBe('')
+    expect(balanceStatus(0, 73, false, true)).toMatch(/Last checked/)
+  })
+})

@@ -179,3 +179,13 @@ are checked separately before release.
 ## Release qualification
 
 Follow the [Windows release qualification procedure](./docs/windows-release.md) to stage installers, review QA, sign the approved bytes, and promote the verified multi-platform release.
+
+### Available balance, app access and restored data
+
+**Available to spend** shows funds the current wallet can use now. An open payment request can temporarily reserve funds. Check Activity and the requesting app before repeating a payment.
+
+**Allow once** releases the current matching requests without saving an access token. **Ask for each action** leaves access decisions to the individual requests. To carry access or a monthly limit with the wallet, choose the separate save action and review the possible transaction and storage fees. The current wallet API cannot quote the exact charge in advance. Manage App shows saved permissions; **Pause on this device** stops new requests from that site across every profile and network in this wallet installation. Its portable permissions stay available on other devices.
+
+Restoring a separate BRC-38 or encrypted BRC-39 copy preserves the original file. Before using it as the main wallet, the app reconciles available managed outputs against recorded transaction inputs and reads the balance from the restored storage. If they disagree, keep the current wallet active, synchronize the original wallet and export a fresh copy.
+
+The payment review binds the sending wallet, network, recipient, and amount. Changing them requires a new review. Reopening the app requires a fresh payment confirmation.
