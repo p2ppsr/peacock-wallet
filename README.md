@@ -25,6 +25,17 @@ If you hit macOS build issues for Rollup, install `npm i -g @rollup/rollup-darwi
 On first launch, macOS may ask permission to trust Peacock’s local certificate.
 You can open and use the wallet while you decide. Browser apps that connect to
 `https://localhost:2121` need to trust that certificate to reach the wallet.
+If you cancel and later need browser access, open **Keychain Access → login →
+Certificates** and select **User Wallet Localhost**. In the certificate’s
+details, compare its SHA-256 fingerprint with the one printed by this command:
+
+```sh
+openssl x509 -in "$HOME/Library/Application Support/app.user.wallet/certificates/metanet-localhost.pem" -noout -fingerprint -sha256
+```
+
+For the matching certificate, expand **Trust**, set **Secure Sockets Layer
+(SSL)** to **Always Trust**, then close the window and confirm macOS’s
+authorization prompt. Retry the connection in the browser. [Apple’s Keychain Access guide](https://support.apple.com/guide/keychain-access/change-the-trust-settings-of-a-certificate-kyca11871/mac)
 
 ## Project map
 - `src/` — React app (routes under `pages`, shared UI under `components`, theme in `components/Theme.tsx`, context in `WalletContext.tsx` and `UserContext.tsx`).
