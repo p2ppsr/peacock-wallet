@@ -416,27 +416,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24.22.1
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: swatinem/rust-cache@v2
-        with:
-          workspaces: './src-tauri -> target'
-      - run: npm ci
-      - name: Build unsigned MSI and NSIS
-        shell: bash
-        run: |
-          npm run tauri -- build --bundles msi,nsis --config '{"bundle":{"createUpdaterArtifacts":false}}'
-          python scripts/release/package.py windows-unsigned src-tauri/target/release/bundle unsigned
-      - name: Install, open and uninstall both unsigned candidates
-        shell: pwsh
-        run: |
-          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          foreach ($installer in Get-ChildItem unsigned -File) {
-            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $installer.FullName).Hash
-            ./scripts/release/smoke-windows.ps1 -Installer $installer.FullName -Version $version -ExpectedSha256 $hash -SigningState unsigned
-          }
+      - uses: ./.github/actions/windows-installer-qa
       - uses: ./.github/actions/setup-age
       - name: Encrypt exact tested installers
         env:

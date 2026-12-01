@@ -3,6 +3,10 @@ description: Install the pinned age CLI from the Go checksum-verified module
 runs:
   using: composite
   steps:
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: '1.27.4'
+        cache: false
     - shell: bash
       run: |
         go install filippo.io/age/cmd/age@v1.2.1
