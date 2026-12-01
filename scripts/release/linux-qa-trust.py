@@ -67,7 +67,7 @@ def export_public(root):
         try:
             gpg(trusted, "--import", data=credential)
             del credential
-            public = gpg(trusted, "--export-options", "export-minimal", "--export", PRIMARY)
+            public = gpg(trusted, "--armor", "--export-options", "export-minimal", "--export", PRIMARY)
             if not public:
                 raise ValueError("Missing expected issuer")
             with (root / "verification-cert.pgp").open("xb") as out:
@@ -77,22 +77,26 @@ def export_public(root):
                            check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def check_release(root):
-    certificate = root / "verification-cert.pgp"
-    try:
-        with tempfile.TemporaryDirectory(dir=root) as verifier:
+def verify_public_key(root, certificate, prior=False):
+    if not certificate.startswith(b"-----BEGIN PGP PUBLIC KEY BLOCK-----") or len(certificate) > 32768:
+        raise ValueError("Expected an armored public certificate")
+    with tempfile.TemporaryDirectory(dir=root) as verifier:
+        gpg(verifier, "--import", data=certificate)
+        if gpg(verifier, "--with-colons", "--list-secret-keys"):
+            raise ValueError("Expected a public-only verification keyring")
+        keys = gpg(verifier, "--with-colons", "--list-keys")
+        fingerprints = [line.split(b":")[9].decode() for line in keys.splitlines() if line.startswith(b"fpr:")]
+        if not fingerprints or fingerprints[0] != PRIMARY or SIGNER not in fingerprints:
+            raise ValueError("Unexpected release certificate")
+        if prior:
             directory = Path(verifier)
             check_previous(directory)
-            gpg(verifier, "--import", data=certificate.read_bytes())
-            if gpg(verifier, "--with-colons", "--list-secret-keys"):
-                raise ValueError("Expected a public-only verification keyring")
             verify(verifier, directory / "SHA256SUMS")
+        else:
             candidate = root / "candidate"
             verify(verifier, candidate / "SHA256SUMS")
             verify(verifier, candidate / NAME)
             verify_checksum(candidate)
-    finally:
-        certificate.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
@@ -103,8 +107,10 @@ if __name__ == "__main__":
         root = Path(os.environ["RUNNER_TEMP"]) / "qa-native"
         if sys.argv[1:] == ["export-public"]:
             export_public(root)
+        elif sys.argv[1:] == ["continuity"]:
+            verify_public_key(root, (root / "verification-cert.pgp").read_bytes(), prior=True)
         elif sys.argv[1:] == ["verify"]:
-            check_release(root)
+            verify_public_key(root, os.environ.pop("LINUX_VERIFICATION_CERT").strip().encode())
         else:
             raise ValueError("Unknown command")
     except Exception:

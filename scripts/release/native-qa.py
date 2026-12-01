@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import platform
 import plistlib
@@ -11,6 +12,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 
@@ -45,7 +47,14 @@ def read_hash(path):
     return digest.hexdigest()
 
 
-def inspect_app(app, version, architecture):
+def apple_requirement(team):
+    require(re.fullmatch(r"[A-Z0-9]{10}", team), "Invalid expected Apple team")
+    return ("anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists "
+            "and certificate leaf[field.1.2.840.113635.100.6.1.13] exists "
+            + 'and certificate leaf[subject.OU] = "' + team + '"')
+
+
+def inspect_app(app, version, architecture, signing_requirement):
     with (app / "Contents/Info.plist").open("rb") as f:
         info = plistlib.load(f)
     require(info["CFBundleIdentifier"] == IDENTIFIER and info["CFBundleShortVersionString"] == version,
@@ -55,7 +64,7 @@ def inspect_app(app, version, architecture):
     binary = app / "Contents/MacOS" / executable
     architectures = subprocess.check_output(["/usr/bin/lipo", "-archs", binary], text=True).split()
     require(architecture in architectures, "Wrong installer architecture")
-    quiet(["/usr/bin/codesign", "--verify", "--deep", "--strict", app])
+    quiet(["/usr/bin/codesign", "--verify", "--deep", "--strict", "-R", signing_requirement, app])
     quiet(["/usr/bin/xcrun", "stapler", "validate", app])
     quiet(["/usr/sbin/spctl", "--assess", "--type", "execute", app])
     return binary
@@ -69,16 +78,17 @@ def prepare(root, role):
     installed.mkdir(mode=0o700)
     if role.startswith("macos-"):
         dmg = candidate / f"user-wallet-{role}.dmg"
+        requirement = apple_requirement(os.environ["EXPECTED_APPLE_TEAM"])
         quiet(["/usr/bin/hdiutil", "verify", dmg])
-        quiet(["/usr/bin/codesign", "--verify", "--strict", dmg])
+        quiet(["/usr/bin/codesign", "--verify", "--strict", "-R", requirement, dmg])
         mount = root / "mounted"
         mount.mkdir()
-        quiet(["/usr/bin/hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", mount, dmg])
+        quiet(["/usr/bin/hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mount, dmg])
         try:
             quiet(["/usr/bin/ditto", mount / APP, installed / APP])
         finally:
             quiet(["/usr/bin/hdiutil", "detach", mount])
-        executable = inspect_app(installed / APP, config["version"], ROLES[role][1])
+        executable = inspect_app(installed / APP, config["version"], ROLES[role][1], requirement)
         installer = dmg
     else:
         installer = candidate / LINUX
@@ -111,6 +121,40 @@ def check_bridge(url, context=None):
                 "Wrong installed bridge response")
 
 
+class TrustDecision:
+    """Keep two booleans only, discarding all native output as it is read."""
+    def __init__(self):
+        self.requested = threading.Event()
+        self.completed = threading.Event()
+
+    def observe(self, pipe):
+        for line in iter(lambda: pipe.readline(4096), b""):
+            if b"Requesting macOS authorization for local HTTPS certificate trust." in line:
+                self.requested.set()
+            elif (b"macOS authorized the local HTTPS certificate." in line or
+                  b"macOS did not enable system trust for local HTTPS:" in line):
+                self.completed.set()
+
+
+def consent_windows(helper, env):
+    report = subprocess.check_output([helper, "consent-windows"], env=env, timeout=7)
+    return {value for value in report.splitlines() if value.isdigit()}
+
+
+def quit_with_pending_consent(helper, process, decision, env):
+    # The current application asks Security.framework in-process. No certutil/security
+    # child PID represents the authorization. Pair its own pending request with the OS window.
+    windows = consent_windows(helper, env)
+    require(decision.requested.is_set() and not decision.completed.is_set() and windows,
+            "Pending native authorization was not observed")
+    quiet([helper, "quit", str(process.pid)], env=env)
+    require(process.wait(timeout=12) == 0, "Normal wallet quit failed")
+    deadline = time.monotonic() + 8
+    while windows.intersection(consent_windows(helper, env)):
+        require(time.monotonic() < deadline, "Wallet authorization dialog survived ordinary quit")
+        time.sleep(0.25)
+
+
 def exercise(root, role):
     installed = root / "installed"
     state = json.loads((root / "verified.json").read_text())
@@ -118,7 +162,7 @@ def exercise(root, role):
     binary = (installed / state["executable"]).resolve()
     require(binary.is_relative_to(installed) and binary.is_file(), "Missing approved executable")
     require(not (root / "candidate").exists() and not (root / "config").exists(), "Decrypted inputs remain")
-    for port in (3321, 2121):
+    for port in (3301, 3321, 2121):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", port))
     if role == "linux-x86_64":
@@ -132,12 +176,19 @@ def exercise(root, role):
     cert = data / "certificates/metanet-localhost.pem"
     env = runtime_env(home, role)
     scripts = Path(__file__).resolve().parent
+    mac = role.startswith("macos-")
+    helper = root / "mac-controls"
+    if mac:
+        require(not consent_windows(helper, env), "Runner already has an authorization dialog")
+    decision = TrustDecision()
     process = subprocess.Popen([str(binary)], env=env, cwd=installed, stdin=subprocess.DEVNULL,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                               stdout=subprocess.PIPE if mac else subprocess.DEVNULL, stderr=subprocess.STDOUT, start_new_session=True)
+    if mac:
+        threading.Thread(target=decision.observe, args=(process.stdout,), daemon=True).start()
     try:
         if role.startswith("macos-"):
             try:
-                quiet([root / "mac-controls", str(process.pid)], env=env)
+                quiet([helper, "navigate", str(process.pid)], env=env)
             except subprocess.CalledProcessError as error:
                 if error.returncode == 77:
                     raise ValueError("Hosted accessibility permission unavailable") from None
@@ -155,6 +206,8 @@ def exercise(root, role):
                 if time.monotonic() >= deadline:
                     raise
                 time.sleep(1)
+        if mac:
+            quit_with_pending_consent(helper, process, decision, env)
     finally:
         if process.poll() is None:
             os.killpg(process.pid, signal.SIGTERM)
@@ -183,6 +236,8 @@ if __name__ == "__main__":
         else:
             raise ValueError("Unknown command")
     except Exception as error:
-        if isinstance(error, ValueError) and str(error) in ("Wrong native architecture", "Disposable profile must be empty", "Hosted accessibility permission unavailable"):
+        if isinstance(error, ValueError) and str(error) in ("Wrong native architecture", "Disposable profile must be empty", "Hosted accessibility permission unavailable",
+                "Pending native authorization was not observed", "Runner already has an authorization dialog",
+                "Wallet authorization dialog survived ordinary quit", "Normal wallet quit failed"):
             sys.exit(str(error))
         sys.exit("Native installed wallet check failed at " + sys.argv[1] + ".")

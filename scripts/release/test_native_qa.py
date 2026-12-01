@@ -1,5 +1,6 @@
 """Offline controls for the installed-app witness. All GPG keys below are temporary fixtures."""
 import hashlib
+import io
 import importlib.util
 import os
 from pathlib import Path
@@ -39,6 +40,20 @@ class NativeQA(unittest.TestCase):
             self.assertNotIn("test", env.values())
             self.assertEqual(env["DISPLAY"], ":97")
             self.assertEqual(env["HOME"], "/tmp/profile")
+
+    def test_mac_issuer_and_consent_are_independent_of_a_visible_window(self):
+        self.assertIn('certificate leaf[subject.OU] = "A1B2C3D4E5"', native.apple_requirement("A1B2C3D4E5"))
+        with self.assertRaises(ValueError):
+            native.apple_requirement('A1B2C3D4E5" or true')
+        phase = native.TrustDecision()
+        with patch.object(native, "consent_windows", return_value={b"271"}), self.assertRaises(ValueError):
+            native.quit_with_pending_consent(None, None, phase, {})
+        phase.observe(io.BytesIO(b"Requesting macOS authorization for local HTTPS certificate trust.\n"))
+        self.assertTrue(phase.requested.is_set())
+        self.assertFalse(phase.completed.is_set())
+        phase.observe(io.BytesIO(b"macOS did not enable system trust for local HTTPS: cancelled\n"))
+        with patch.object(native, "consent_windows", return_value={b"271"}), self.assertRaises(ValueError):
+            native.quit_with_pending_consent(None, None, phase, {})
 
     def test_signed_checksum_binds_exact_product_filename_and_contents(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -89,8 +104,8 @@ class NativeQA(unittest.TestCase):
                     for filename in ("SHA256SUMS", "SHA256SUMS.asc"):
                         (directory / filename).write_bytes((candidate / filename).read_bytes())
                 with patch.object(linux, "check_previous", side_effect=prior_fixture):
-                    linux.check_release(root)
-                self.assertFalse((root / "verification-cert.pgp").exists())
+                    linux.verify_public_key(root, (root / "verification-cert.pgp").read_bytes(), prior=True)
+                linux.verify_public_key(root, (root / "verification-cert.pgp").read_bytes())
                 linux.verify(public, data)
                 with patch.object(linux, "SIGNER", primary), self.assertRaises(ValueError):
                     linux.verify(public, data)

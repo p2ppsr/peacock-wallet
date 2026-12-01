@@ -64,15 +64,14 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq xvfb dbus-x11 at-spi2-core python3-pyatspi libgles2 libegl1 libgl1-mesa-dri libwebkit2gtk-4.1-dev >/dev/null
-      - name: Derive Linux verification certificate
+      - name: Verify staged Linux download with the pinned public key
         if: inputs.role == 'linux-x86_64'
         env:
-          RELEASE_GPG_IDENTITY: ${{ secrets.GPG_PRIVATE_KEY }}
-        run: python3 -B scripts/release/linux-qa-trust.py export-public
-      - name: Verify exact previous and staged Linux signatures
-        if: inputs.role == 'linux-x86_64'
+          LINUX_VERIFICATION_CERT: ${{ secrets.PEACOCK_LINUX_VERIFICATION_CERT }}
         run: python3 -B scripts/release/linux-qa-trust.py verify
       - name: Prepare exact installer
+        env:
+          EXPECTED_APPLE_TEAM: ${{ startsWith(inputs.role, 'macos-') && secrets.APPLE_TEAM_ID || '' }}
         shell: bash
         run: |
           set -euo pipefail

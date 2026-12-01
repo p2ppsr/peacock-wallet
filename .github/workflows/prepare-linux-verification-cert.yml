@@ -1,0 +1,48 @@
+name: Prepare Peacock Linux public verification certificate
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  prepare:
+    if: github.repository == 'p2ppsr/peacock-wallet' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    environment:
+      name: release-promotion
+      deployment: false
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-age
+      - name: Require first-time public-key setup
+        env:
+          CONFIGURED: ${{ secrets.PEACOCK_LINUX_VERIFICATION_CERT != '' }}
+        run: |
+          [[ "$CONFIGURED" == "false" ]]
+          umask 077
+          mkdir "$RUNNER_TEMP/qa-native"
+      - name: Export the current public verification certificate
+        env:
+          RELEASE_GPG_IDENTITY: ${{ secrets.GPG_PRIVATE_KEY }}
+        run: python3 -B scripts/release/linux-qa-trust.py export-public
+      - name: Confirm continuity and seal the public certificate for the operator
+        env:
+          CANDIDATE_RECIPIENT: ${{ vars.RELEASE_CANDIDATE_AGE_RECIPIENT }}
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 -B scripts/release/linux-qa-trust.py continuity
+          [[ "$CANDIDATE_RECIPIENT" =~ ^age1[0-9a-z]{58}$ ]]
+          age --encrypt --recipient "$CANDIDATE_RECIPIENT" --output "$RUNNER_TEMP/verification-cert.age" "$RUNNER_TEMP/qa-native/verification-cert.pgp"
+          rm -f "$RUNNER_TEMP/qa-native/verification-cert.pgp"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: encrypted-peacock-linux-verification-cert
+          path: ${{ runner.temp }}/verification-cert.age
+          if-no-files-found: error
+          retention-days: 7
+      - name: Remove temporary verification files
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/qa-native" "$RUNNER_TEMP/verification-cert.age"

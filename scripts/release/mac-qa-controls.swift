@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import CoreGraphics
 
 enum WitnessError: Error { case unavailable, timeout, press }
 
@@ -34,11 +35,33 @@ func waitFor(_ app: AXUIElement, _ title: String, interactive: Bool) throws -> A
     throw WitnessError.timeout
 }
 
+// On a clean hosted login, retain only the IDs of visible system authorization windows.
+func consentWindows() -> Set<UInt32> {
+    let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
+    let windows = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] ?? []
+    return Set(windows.compactMap { window in
+        guard let owner = window[kCGWindowOwnerName as String] as? String,
+              ["securityagent", "authorizationhost", "securityagenthelper"].contains(owner.lowercased())
+        else { return nil }
+        return window[kCGWindowNumber as String] as? UInt32
+    })
+}
+
 do {
-    guard CommandLine.arguments.count == 2, let pid = pid_t(CommandLine.arguments[1]), pid > 1 else { throw WitnessError.unavailable }
+    if CommandLine.arguments == [CommandLine.arguments[0], "consent-windows"] {
+        for number in consentWindows().sorted() { print(number) }
+        exit(0)
+    }
+    guard CommandLine.arguments.count == 3, let pid = pid_t(CommandLine.arguments[2]), pid > 1,
+          let running = NSRunningApplication(processIdentifier: pid) else { throw WitnessError.unavailable }
+    if CommandLine.arguments[1] == "quit" {
+        guard running.terminate() else { throw WitnessError.unavailable }
+        exit(0)
+    }
+    guard CommandLine.arguments[1] == "navigate" else { throw WitnessError.unavailable }
     guard AXIsProcessTrusted() else { exit(77) }
     let app = AXUIElementCreateApplication(pid)
-    NSRunningApplication(processIdentifier: pid)?.activate()
+    running.activate()
     for (label, next) in [("Restore wallet data file", "Restore portable wallet data"),
                          ("Back to sign in", "Restore wallet data file")] {
         let control = try waitFor(app, label, interactive: true)
