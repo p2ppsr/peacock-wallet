@@ -830,7 +830,10 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
     msg: '',
     severity: 'info',
   })
-  const [identityKey, setIdentityKey] = useState('')
+  const identityScope = useMemo(() => ({ wallet: walletClientForPeerPay, chain: environment.chain, originator: adminOriginator }),
+    [walletClientForPeerPay, environment.chain, adminOriginator])
+  const [identity, setIdentity] = useState<{ scope: typeof identityScope; key: string } | null>(null)
+  const identityKey = identity?.scope === identityScope ? identity.key : ''
   const [copied, setCopied] = useState(false)
   const [activeTab, setActiveTab] = useState<'send' | 'receive' | 'buy'>(() => {
     const tabParam = new URLSearchParams(location.search).get('tab')
@@ -895,19 +898,19 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
   }, [peerPay, environment.messageBoxHost])
 
   useEffect(() => {
-    if (!walletClientForPeerPay || !adminOriginator) return undefined
+    if (!identityScope.wallet || !identityScope.originator) return undefined
 
     let mounted = true
-    walletClientForPeerPay.getPublicKey({ identityKey: true }, adminOriginator)
+    identityScope.wallet.getPublicKey({ identityKey: true }, identityScope.originator)
       .then(({ publicKey }) => {
-        if (mounted) setIdentityKey(publicKey.toLowerCase())
+        if (mounted) setIdentity({ scope: identityScope, key: publicKey.toLowerCase() })
       })
       .catch(() => {
-        if (mounted) setIdentityKey('')
+        if (mounted) setIdentity(null)
       })
 
     return () => { mounted = false }
-  }, [walletClientForPeerPay, adminOriginator])
+  }, [identityScope])
 
   const handleCopyIdentityKey = useCallback(() => {
     if (!identityKey) return
