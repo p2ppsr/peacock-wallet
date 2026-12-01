@@ -7,6 +7,7 @@ enum WitnessError: Int32, Error {
     case menuBar = 10, menuHeading, menuOpen, menuItem, menuSelection
     case confirmationTitle, confirmationExplanation, laterButton, continueButton, confirmationChoice, dismissal
     case quitTitle, quitExplanation
+    case notRegistered, restoreButton, restorePage, backButton, signInPage
 }
 
 func attribute(_ node: AXUIElement, _ key: CFString) -> CFTypeRef? {
@@ -131,8 +132,9 @@ do {
         for number in consentWindows().sorted() { print(number) }
         exit(0)
     }
-    guard CommandLine.arguments.count == 3, let pid = pid_t(CommandLine.arguments[2]), pid > 1,
-          let running = NSRunningApplication(processIdentifier: pid) else { throw WitnessError.unavailable }
+    guard CommandLine.arguments.count == 3, let pid = pid_t(CommandLine.arguments[2]), pid > 1
+    else { throw WitnessError.unavailable }
+    guard let running = NSRunningApplication(processIdentifier: pid) else { throw WitnessError.notRegistered }
     if CommandLine.arguments[1] == "quit" {
         guard running.terminate() else { throw WitnessError.unavailable }
         exit(0)
@@ -156,12 +158,12 @@ do {
     default:
         throw WitnessError.unavailable
     }
-    for (label, next) in [("Restore wallet data file", "Restore portable wallet data"),
-                         ("Back to sign in", "Restore wallet data file")] {
-        let control = try waitFor(app, label, roles: ["AXButton", "AXLink"])
-        try press(control)
-        _ = try waitFor(app, next)
-    }
+    let restore = try waitFor(app, "Restore wallet data file", roles: ["AXButton", "AXLink"], failure: .restoreButton)
+    try press(restore)
+    _ = try waitFor(app, "Restore portable wallet data", failure: .restorePage)
+    let back = try waitFor(app, "Back to sign in", roles: ["AXButton", "AXLink"], failure: .backButton)
+    try press(back)
+    _ = try waitFor(app, "Restore wallet data file", failure: .signInPage)
 } catch let error as WitnessError {
     exit(error.rawValue)
 } catch {
