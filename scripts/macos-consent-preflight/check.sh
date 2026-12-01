@@ -105,7 +105,7 @@ echo 'The public certificate in login Keychain matches the leaf served over HTTP
 quit_app
 echo 'Ordinary Quit terminated the exact wallet PID.'
 set +e
-python3 "$root/observe.py" "$RUNNER_TEMP/prompt" "$RUNNER_TEMP/before.json" "$RUNNER_TEMP/during.json"
+python3 "$root/observe.py" "$RUNNER_TEMP/prompt" "$RUNNER_TEMP/before.json" "$RUNNER_TEMP/during.json" "$state"
 prompt_status=$?
 set -e
 open_app second

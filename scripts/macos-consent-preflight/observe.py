@@ -16,6 +16,8 @@ if mode and mode[0]=='cancel':
 # Prefer an AX-identified dialog; when the OS hides secure AX details, record window identity
 # and conservatively distinguish a still-visible, normal-sized layer from inactive surfaces.
 firstids={key(r) for r in first if r['axWindow'] or (r['width']>=260 and r['height']>=100 and r['width']<=900 and r['height']<=900 and r['alpha']>0)}
+if not firstids and mode == ["pending"]:
+    print("No original visible authorization dialog could be attributed to the pending request.",flush=True);sys.exit(2)
 previous=None;start=time.monotonic()
 for i in range(90):
     now=snapshot()

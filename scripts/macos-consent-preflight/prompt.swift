@@ -20,7 +20,7 @@ let snapshot = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopEl
 var records: [[String:Any]] = []
 for w in snapshot {
     guard let owner = w[kCGWindowOwnerName as String] as? String,
-          ["securityagent","authorizationhost","securityauthorizationhost"].contains(owner.lowercased()),
+          ["securityagent","authorizationhost","securityagenthelper","securityauthorizationhost","coreauthui"].contains(owner.lowercased()),
           let id = w[kCGWindowNumber as String] as? Int,
           let pid = w[kCGWindowOwnerPID as String] as? Int,
           let b = w[kCGWindowBounds as String] as? [String:Double] else {continue}
