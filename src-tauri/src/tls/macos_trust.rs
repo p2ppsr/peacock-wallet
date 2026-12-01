@@ -118,6 +118,9 @@ pub(super) fn register(app: &AppHandle, certificate: Vec<u8>) -> Result<(), Stri
 }
 
 fn offer(app: &AppHandle) {
+    let Some(window) = app.get_webview_window(crate::MAIN_WINDOW_NAME) else {
+        return;
+    };
     let setup = app.state::<Setup>();
     if !setup
         .request
@@ -127,8 +130,11 @@ fn offer(app: &AppHandle) {
     {
         return;
     }
+    let _ = window.unminimize();
+    let _ = window.show();
     let app = app.clone();
     app.dialog().message("Some browser apps use HTTPS to reach this wallet on your Mac. Continue to let macOS ask an administrator to trust the wallet’s local certificate.")
+        .parent(&window)
         .title("Connect browser apps securely")
         .buttons(MessageDialogButtons::OkCancelCustom("Continue".into(), "Not now".into()))
         .show(move |confirmed| {
@@ -155,17 +161,16 @@ pub(crate) fn defer_quit(app: &AppHandle) -> bool {
         .unwrap_or_else(|e| e.into_inner())
         .quit();
     if decision == Quit::Explain {
+        eprintln!("Waiting for the macOS certificate decision before quitting.");
         if let Some(window) = app.get_webview_window(crate::MAIN_WINDOW_NAME) {
             let _ = window.unminimize();
             let _ = window.show();
+            app.dialog()
+                .message("Finish or cancel the macOS authorization. The wallet will quit when you’re done.")
+                .parent(&window)
+                .title("Quitting Peacock Wallet")
+                .show(|_| {});
         }
-        eprintln!("Waiting for the macOS certificate decision before quitting.");
-        app.dialog()
-            .message(
-                "Finish or cancel the macOS authorization. The wallet will quit when you’re done.",
-            )
-            .title("Quitting Peacock Wallet")
-            .show(|_| {});
     }
     decision != Quit::Now
 }
@@ -185,10 +190,11 @@ fn finished(app: &AppHandle, result: Result<&'static str, String>) {
             .finish();
         if quit {
             main_app.exit(0);
-        } else {
+        } else if let Some(window) = main_app.get_webview_window(crate::MAIN_WINDOW_NAME) {
             main_app
                 .dialog()
                 .message(message)
+                .parent(&window)
                 .title("Secure browser access")
                 .show(|_| {});
         }
