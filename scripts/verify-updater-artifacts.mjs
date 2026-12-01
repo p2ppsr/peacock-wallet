@@ -10,6 +10,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { verifyTarget } from './release/targets.mjs'
 import { spawnSync } from 'node:child_process'
 
 function readOption(name) {
@@ -60,7 +61,8 @@ try {
     }
 
     for (const [target, payload] of Object.entries(platforms)) {
-      const filename = path.basename(payload.url ?? '')
+      const filename = payload.url
+      verifyTarget(target, filename)
       if (!filename || !payload.signature) {
         throw new Error(`${manifestPath} is missing the URL or signature for ${target}`)
       }

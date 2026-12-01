@@ -1,0 +1,155 @@
+name: Sign QA-approved Peacock Windows installers
+run-name: Sign Peacock unsigned artifact ${{ inputs.unsigned_id }} from stage ${{ inputs.stage_run }}
+on:
+  workflow_dispatch:
+    inputs:
+      stage_run: {description: Successful stage workflow run ID, required: true, type: string}
+      unsigned_id: {description: Reviewed unsigned artifact ID, required: true, type: string}
+      unsigned_digest: {description: Reviewed unsigned artifact ZIP SHA-256, required: true, type: string}
+      reconciled_runs: {description: Prior uncertain signing run IDs reconciled with the provider, required: false, type: string}
+permissions:
+  contents: read
+concurrency:
+  group: peacock-sign-${{ inputs.unsigned_id }}
+  cancel-in-progress: false
+jobs:
+  sign:
+    name: Sign windows-signed
+    if: github.repository == 'p2ppsr/peacock-wallet' && github.ref == 'refs/heads/master'
+    runs-on: windows-2022
+    timeout-minutes: 45
+    environment: windows-signing
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      AZURE_CORE_OUTPUT: none
+      STAGE_RUN: ${{ inputs.stage_run }}
+      UNSIGNED_ID: ${{ inputs.unsigned_id }}
+      UNSIGNED_DIGEST: ${{ inputs.unsigned_digest }}
+      AZURE_ARTIFACT_SIGNING_PROFILE_EKU: ${{ secrets.AZURE_ARTIFACT_SIGNING_PROFILE_EKU }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Resolve exact staged source on the default branch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_RUN_ATTEMPT" != 1 ]; then
+            echo "Check prior signing history before authorizing a fresh dispatch." >&2
+            exit 1
+          fi
+          source_sha=$(python scripts/release/candidate.py source "$STAGE_RUN")
+          git fetch --no-tags origin "$source_sha"
+          # Keep release controls from this trusted workflow revision. Restore only candidate product inputs.
+          git restore --source="$source_sha" -- package.json package-lock.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock src-tauri/app.user.wallet.metainfo.xml binaries-site/frontend public/app-icon.svg screen.png
+          echo "RELEASE_SOURCE=$source_sha" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.1
+      - uses: ./.github/actions/setup-age
+      - name: Verify approved source, archive and both unsigned installers
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_IDENTITY: ${{ secrets.RELEASE_CANDIDATE_AGE_IDENTITY }}
+        run: python scripts/release/candidate.py fetch windows-unsigned unsigned --run "$STAGE_RUN" --id "$UNSIGNED_ID" --digest "$UNSIGNED_DIGEST"
+      - name: Check for an already signed candidate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RECONCILED_RUNS: ${{ inputs.reconciled_runs }}
+        run: python scripts/release/candidate.py check-unsigned "$STAGE_RUN" "$UNSIGNED_ID" "$RECONCILED_RUNS"
+      - name: Validate signing configuration
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          AZURE_ARTIFACT_SIGNING_ENDPOINT: ${{ secrets.AZURE_ARTIFACT_SIGNING_ENDPOINT }}
+          AZURE_ARTIFACT_SIGNING_ACCOUNT: ${{ secrets.AZURE_ARTIFACT_SIGNING_ACCOUNT }}
+          AZURE_ARTIFACT_SIGNING_PROFILE: ${{ secrets.AZURE_ARTIFACT_SIGNING_PROFILE }}
+        run: node scripts/release/verify-profile.mjs --check-config
+      - name: Verify both inputs have no previous signature
+        shell: pwsh
+        run: |
+          foreach ($installer in Get-ChildItem unsigned -File) {
+            if ((Get-AuthenticodeSignature -LiteralPath $installer.FullName).Status -ne 'NotSigned') {
+              throw 'An approved input was already signed.'
+            }
+          }
+      - run: npm ci --ignore-scripts
+      - name: Install pinned independent updater verifier
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP minisign.zip
+          $dest = Join-Path $env:RUNNER_TEMP windows-minisign
+          Invoke-WebRequest -Uri 'https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-win64.zip' -OutFile $zip
+          if ((Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant() -ne '37b600344e20c19314b2e82813db2bfdcc408b77b876f7727889dbd46d539479') {
+            throw 'Minisign binary differs from its reviewed vendor release'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $dest
+          (Join-Path $dest 'minisign-win64\x86_64') | Out-File $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Authenticate with protected GitHub OIDC
+        uses: Azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Authenticode sign approved MSI and NSIS
+        uses: Azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ secrets.AZURE_ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.AZURE_ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_ARTIFACT_SIGNING_PROFILE }}
+          files: |
+            ${{ github.workspace }}\unsigned\user-wallet-windows-x64.exe
+            ${{ github.workspace }}\unsigned\user-wallet-windows-x64.msi
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          exclude-environment-credential: 'true'
+          exclude-azure-cli-credential: 'false'
+          correlation-id: peacock-${{ github.run_id }}
+      - name: Verify Windows trust, publisher, timestamp and profile
+        shell: pwsh
+        run: ./scripts/release/verify-windows.ps1 -InstallerDirectory unsigned
+      - name: Verify both signed installers still launch the wallet
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          foreach ($installer in Get-ChildItem unsigned -File) {
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $installer.FullName).Hash
+            ./scripts/release/smoke-windows.ps1 -Installer $installer.FullName -Version $version -ExpectedSha256 $hash -SigningState signed
+          }
+      - name: Sign updater payloads after Authenticode and seal reviewed bytes
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          CANDIDATE_RECIPIENT: ${{ vars.RELEASE_CANDIDATE_AGE_RECIPIENT }}
+        run: |
+          for installer in unsigned/user-wallet-windows-x64.exe unsigned/user-wallet-windows-x64.msi; do
+            npx --no-install tauri signer sign "$installer"
+            test -s "$installer.sig"
+          done
+          python scripts/release/package.py windows-signed unsigned release-uploads
+          node scripts/verify-updater-artifacts.mjs --frontend release-uploads --tauri-config src-tauri/tauri.conf.json
+          python scripts/release/candidate.py seal windows-signed release-uploads --unsigned "$STAGE_RUN" "$UNSIGNED_ID" "$UNSIGNED_DIGEST"
+      - uses: actions/upload-artifact@v4
+        id: upload
+        with:
+          name: candidate-windows-signed
+          path: candidate.age
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 30
+      - name: Identify the final signed candidate
+        shell: bash
+        env:
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          ARCHIVE_SHA: ${{ steps.upload.outputs.artifact-digest }}
+        run: |
+          echo "Peacock source $RELEASE_SOURCE; signing run $GITHUB_RUN_ID; signed artifact $ARTIFACT_ID; SHA-256 $ARCHIVE_SHA." >> "$GITHUB_STEP_SUMMARY"

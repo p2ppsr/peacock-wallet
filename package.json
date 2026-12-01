@@ -1,7 +1,7 @@
 {
   "name": "user-wallet",
   "private": true,
-  "version": "0.9.9",
+  "version": "0.9.10",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -28,9 +28,9 @@
     "toolbox-dev": "node scripts/setup-toolbox-link.js && npm run tauri dev",
     "tauri-ui-dev": "tauri dev --config src-tauri/tauri.ui-dev.conf.json",
     "release-version": "node update-version.js",
-    "release": "npm run chaintracks:release-gate && npm run chaintracks:checkpoint && npm version patch --no-git-tag-version && node update-version.js $(node -p \"require('./package.json').version\") && git push --follow-tags",
-    "release:minor": "npm run chaintracks:release-gate && npm run chaintracks:checkpoint && npm version minor --no-git-tag-version && node update-version.js $(node -p \"require('./package.json').version\") && git push --follow-tags",
-    "release:major": "npm run chaintracks:release-gate && npm run chaintracks:checkpoint && npm version major --no-git-tag-version && node update-version.js $(node -p \"require('./package.json').version\") && git push --follow-tags",
+    "release": "npm run chaintracks:release-gate && npm run chaintracks:checkpoint && npm version patch --no-git-tag-version && node update-version.js $(node -p \"require('./package.json').version\")",
+    "release:minor": "npm run chaintracks:release-gate && npm run chaintracks:checkpoint && npm version minor --no-git-tag-version && node update-version.js $(node -p \"require('./package.json').version\")",
+    "release:major": "npm run chaintracks:release-gate && npm run chaintracks:checkpoint && npm version major --no-git-tag-version && node update-version.js $(node -p \"require('./package.json').version\")",
     "clean": "rm -rf node_modules dist src-tauri/target .vite .cache package-lock.json yarn.lock pnpm-lock.yaml && cd src-tauri && cargo clean || true"
   },
   "dependencies": {

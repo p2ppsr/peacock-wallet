@@ -157,3 +157,7 @@ source-map-js 1.2.2 to repair its high-severity indexed source-map advisory
 without changing its existing compatible range. The existing release workflow
 publishes signed installers after source, security and native validation. Mainnet and TerraTestNet frontend configurations
 are checked separately before release.
+
+## Release qualification
+
+Follow the [Windows release qualification procedure](./docs/windows-release.md) to stage installers, review QA, sign the approved bytes, and promote the verified multi-platform release.

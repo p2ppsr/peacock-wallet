@@ -1,66 +1,43 @@
-name: 'release'
-
+name: Stage Peacock release candidate
 on:
   push:
-    branches:
-      - 'master'
-    tags:
-      - 'v*.*.*'
+    branches: [master]
+    paths: [package.json]
   workflow_dispatch:
-
+permissions:
+  contents: read
 concurrency:
-  group: wallet-release
+  group: peacock-candidate-${{ github.sha }}
   cancel-in-progress: false
 
 jobs:
   prepare-release:
+    if: github.repository == 'p2ppsr/peacock-wallet' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     outputs:
-      tag: ${{ steps.release.outputs.tag }}
-      should_release: ${{ steps.release.outputs.should_release }}
+      stage: ${{ steps.version.outputs.stage }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-
-      - id: release
-        name: Resolve and create release tag
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          EVENT_REF: ${{ github.ref }}
+          persist-credentials: false
+      - id: version
+        shell: bash
         run: |
-          set -euo pipefail
-          version="$(node -p "require('./package.json').version")"
-          tag="v${version}"
+          tag="v$(node -p "require('./package.json').version")"
           node scripts/check-release-version.js "$tag"
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-
-          if [[ "$EVENT_REF" == refs/tags/* || "$EVENT_NAME" == workflow_dispatch ]]; then
-            echo "should_release=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
           if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
-            echo "Tag $tag already exists; this merge does not introduce a release version."
-            echo "should_release=false" >> "$GITHUB_OUTPUT"
-            exit 0
+            echo 'This version already has a release tag.'
+            echo 'stage=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'stage=true' >> "$GITHUB_OUTPUT"
           fi
-
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -a "$tag" -m "Release $tag" "$GITHUB_SHA"
-          git push origin "$tag"
-          echo "should_release=true" >> "$GITHUB_OUTPUT"
-
-  publish-tauri:
+  stage-native:
+    name: Stage ${{ matrix.artifact_suffix }}
     # Bound signing/notarization on an ephemeral hosted runner.
     timeout-minutes: 120
     needs: prepare-release
-    if: needs.prepare-release.outputs.should_release == 'true'
-    permissions:
-      contents: write
+    if: needs.prepare-release.outputs.stage == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -74,9 +51,6 @@ jobs:
           - platform: 'ubuntu-22.04'
             args: ''
             artifact_suffix: 'linux-x86_64'
-          - platform: 'windows-2022'
-            args: ''
-            artifact_suffix: 'windows-x64'
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
@@ -159,10 +133,8 @@ jobs:
           echo "cert_id=$CERT_ID" >> $GITHUB_OUTPUT
           echo "Certificate imported and identity resolved to Developer ID Application."
 
-      - name: build and publish
-        uses: tauri-apps/tauri-action@v0
+      - name: Build native candidate
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_ID_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
@@ -171,14 +143,8 @@ jobs:
           APPLE_SIGNING_IDENTITY: ${{ steps.verify_certificate.outputs.cert_id }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        with:
-          tagName: v__VERSION__
-          releaseName: 'v__VERSION__'
-          releaseBody: 'See the assets to download this version and install.'
-          releaseDraft: false
-          prerelease: false
-          uploadUpdaterJson: false
-          args: ${{ matrix.args }}
+          TAURI_BUILD_ARGS: ${{ matrix.args }}
+        run: npm run tauri -- build $TAURI_BUILD_ARGS
 
       - name: Verify macOS signatures and stapled notarization
         if: matrix.platform == 'macos-latest'
@@ -236,183 +202,7 @@ jobs:
           KEY_ID=$(gpg --list-secret-keys --keyid-format LONG | grep sec | head -1 | awk '{print $2}' | cut -d'/' -f2)
           gpg --batch --yes --pinentry-mode loopback --local-user $KEY_ID --detach-sign --armor SHA256SUMS
 
-      - name: Upload Linux Artifacts
-        if: matrix.platform == 'ubuntu-22.04'
-        uses: actions/upload-artifact@v4
-        with:
-          name: linux-artifacts
-          path: |
-            user-wallet-linux-x86_64.AppImage
-            user-wallet-linux-x86_64.AppImage.asc
-            SHA256SUMS
-            SHA256SUMS.asc
-
-      - name: Set up certificate
-        if: matrix.platform == 'windows-2022'
-        run: |
-          echo "${{ secrets.DIGICERT_CLIENT_AUTH_CERT }}" | base64 --decode > /d/Certificate_pkcs12.p12
-        shell: bash
-
-      - name: Set DigiCert environment variables
-        if: matrix.platform == 'windows-2022'
-        run: |
-          echo "SM_HOST=${{ secrets.DIGICERT_HOST }}" >> "$GITHUB_ENV"
-          echo "SM_API_KEY=${{ secrets.DIGICERT_KEY_LOCKER_API_KEY }}" >> "$GITHUB_ENV"
-          echo "SM_FINGERPRINT=${{ secrets.DIGICERT_CODE_SIGNING_SHA1_HASH }}" >> "$GITHUB_ENV"
-          echo "SM_CLIENT_CERT_FILE=D:\\Certificate_pkcs12.p12" >> "$GITHUB_ENV" 
-          echo "SM_CLIENT_CERT_PASSWORD=${{ secrets.DIGICERT_CLIENT_AUTH_PASS }}" >> "$GITHUB_ENV"
-        shell: bash
-
-      - name: Code signing with Software Trust Manager
-        if: matrix.platform == 'windows-2022'
-        uses: digicert/ssm-code-signing@v1.1.0
-        env:
-          FORCE_DOWNLOAD_TOOLS: 'true'
-
-      - name: DigiCert tools healthcheck
-        if: matrix.platform == 'windows-2022'
-        shell: cmd
-        run: |
-          smctl version
-          smctl healthcheck
-
-      - name: Sync KeyLocker certificate to Windows store (KSP)
-        if: matrix.platform == 'windows-2022'
-        shell: cmd
-        run: |
-          "%LOCALAPPDATA%\Temp\smtools-windows-x64\smksp_cert_sync.exe"
-          certutil.exe -csp "DigiCert Software Trust Manager KSP" -key -user
-
-      - name: Sign Windows executables with DigiCert (KSP)
-        if: matrix.platform == 'windows-2022'
-        shell: cmd
-        run: |
-          for /r "src-tauri\target\release\bundle" %%f in (*.exe *.msi) do (
-            smctl sign --fingerprint %SM_FINGERPRINT% --input "%%f"
-          )
-
-      - name: Verify Windows Signatures
-        if: matrix.platform == 'windows-2022'
-        shell: pwsh
-        run: |
-          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
-          if (-not $signtool) { throw "signtool.exe not found. Ensure Windows 10 SDK is installed on the runner." }
-          $expectedFingerprint = ($env:SM_FINGERPRINT -replace '\s', '').ToUpperInvariant()
-          $files = Get-ChildItem -Recurse -Path src-tauri\target\release\bundle\ -Include *.exe,*.msi | Select-Object -ExpandProperty FullName
-          foreach ($file in $files) {
-            $signature = Get-AuthenticodeSignature -FilePath "$file"
-            if ($signature.Status -ne "Valid") {
-              throw "Authenticode validation failed for $file with status $($signature.Status): $($signature.StatusMessage)"
-            }
-            if (-not $signature.SignerCertificate) {
-              throw "No Authenticode signer certificate found for $file"
-            }
-            $actualFingerprint = ($signature.SignerCertificate.Thumbprint -replace '\s', '').ToUpperInvariant()
-            if ($actualFingerprint -ne $expectedFingerprint) {
-              throw "Unexpected Authenticode certificate for $file. Expected $expectedFingerprint, got $actualFingerprint"
-            }
-            if ($signature.SignerCertificate.NotAfter -le (Get-Date)) {
-              throw "Authenticode signer certificate for $file is expired"
-            }
-            & $signtool verify /pa /all /v "$file"
-            if ($LASTEXITCODE -ne 0) {
-              throw "signtool verification failed for $file"
-            }
-          }
-
-      - name: Regenerate Tauri signatures after Authenticode signing
-        if: matrix.platform == 'windows-2022'
-        shell: bash
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          mapfile -t installers < <(
-            find src-tauri/target/release/bundle -type f \
-              \( -name '*.exe' -o -name '*.msi' \) \
-              -print | sort
-          )
-          if [ "${#installers[@]}" -eq 0 ]; then
-            echo "No final Windows installers found for Tauri signing." >&2
-            exit 1
-          fi
-          for installer in "${installers[@]}"; do
-            rm -f "${installer}.sig"
-            npx --no-install tauri signer sign \
-              --private-key "$TAURI_SIGNING_PRIVATE_KEY" \
-              --password "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" \
-              "$installer"
-            test -s "${installer}.sig"
-          done
-
-      - name: Replace GitHub Windows assets with final signed bytes
-        if: matrix.platform == 'windows-2022'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          release_tag="v$(node -p "require('./src-tauri/tauri.conf.json').version")"
-          verification_dir=$(mktemp -d)
-          trap 'rm -rf "$verification_dir"' EXIT
-          mapfile -t installers < <(
-            find src-tauri/target/release/bundle -type f \
-              \( -name '*.exe' -o -name '*.msi' \) \
-              -print | sort
-          )
-          for installer in "${installers[@]}"; do
-            gh release upload "$release_tag" "$installer" "${installer}.sig" \
-              --repo "$GITHUB_REPOSITORY" --clobber
-            asset_name=$(basename "$installer")
-            # GitHub normalizes spaces in uploaded asset names to periods.
-            remote_asset_name="${asset_name// /.}"
-            asset_dir="$verification_dir/$remote_asset_name"
-            mkdir -p "$asset_dir"
-            verified=false
-            for attempt in 1 2 3; do
-              rm -f "$asset_dir/$remote_asset_name"
-              if gh release download "$release_tag" --repo "$GITHUB_REPOSITORY" \
-                --pattern "$remote_asset_name" --dir "$asset_dir" &&
-                cmp -s "$installer" "$asset_dir/$remote_asset_name"; then
-                verified=true
-                break
-              fi
-              sleep "$((attempt * 5))"
-            done
-            if [ "$verified" != true ]; then
-              echo "GitHub release asset does not match final signed installer: $asset_name" >&2
-              exit 1
-            fi
-          done
-
-      - name: Upload Windows Artifact - MSI
-        if: matrix.platform == 'windows-2022'
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-msi-artifact
-          path: src-tauri/target/release/bundle/msi/*.msi
-          if-no-files-found: warn
-
-      - name: Upload Windows Artifact - EXE
-        if: matrix.platform == 'windows-2022'
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-exe-artifact
-          path: |
-            src-tauri/target/release/bundle/nsis/*.exe
-            src-tauri/target/release/bundle/nsis-web/*.exe
-          if-no-files-found: warn
-
-      - name: List Windows build artifacts for debugging
-        if: matrix.platform == 'windows-2022'
-        shell: powershell
-        run: |
-          Write-Host "Checking build directory structure:"
-          Get-ChildItem -Path src-tauri\target\release -Recurse | Where-Object { $_.Name -like "*.exe" } | ForEach-Object { $_.FullName }
-
       - name: Prepare binaries for site packaging
-        # if: matrix.platform != 'windows-2022'
         env:
           ARTIFACT_SUFFIX: ${{ matrix.artifact_suffix }}
         shell: bash
@@ -457,26 +247,6 @@ jobs:
               cp SHA256SUMS release-uploads/SHA256SUMS
               cp SHA256SUMS.asc release-uploads/SHA256SUMS.asc
               ;;
-            windows-x64)
-              msi_path=$(find src-tauri/target -type f -name "*.msi" -path "*bundle/msi/*" -print -quit)
-              if [ -z "${msi_path:-}" ]; then
-                echo "No MSI installer found for Windows build" >&2
-                exit 1
-              fi
-              cp "$msi_path" "release-uploads/user-wallet-windows-x64.msi"
-              exe_path=$(
-                find src-tauri/target -type f -name "*.exe" \
-                  -path "*bundle/nsis/*" ! -path "*bundle/nsis-web/*" -print -quit
-              )
-              if [ -z "${exe_path:-}" ]; then
-                exe_path=$(find src-tauri/target -type f -name "*.exe" -path "*bundle/nsis-web/*" -print -quit)
-              fi
-              if [ -z "${exe_path:-}" ]; then
-                echo "No EXE installer found for Windows build" >&2
-                exit 1
-              fi
-              cp "$exe_path" "release-uploads/user-wallet-windows-x64.exe"
-              ;;
             *)
               echo "No packaging rules for $ARTIFACT_SUFFIX; skipping."
               ;;
@@ -485,7 +255,6 @@ jobs:
             macos-arm64) UPDATER_TARGET="darwin-aarch64" ;;
             macos-x64) UPDATER_TARGET="darwin-x86_64" ;;
             linux-x86_64) UPDATER_TARGET="linux-x86_64" ;;
-            windows-x64) UPDATER_TARGET="windows-x86_64" ;;
             *)
               echo "Unknown updater target for suffix $ARTIFACT_SUFFIX" >&2
               exit 1
@@ -557,36 +326,6 @@ jobs:
                 )
               fi
               ;;
-            windows-x64)
-              # Publish the final Authenticode-signed installer, never a pre-signing ZIP.
-              selected_package=$(
-                find src-tauri/target/release/bundle/nsis \
-                  -type f -name "*.exe" ! -name "*web*.exe" \
-                  -print 2>/dev/null | sort | head -n1 || true
-              )
-              if [ -z "${selected_package:-}" ]; then
-                selected_package=$(
-                  find src-tauri/target -type f \
-                    -path "*/release/bundle/nsis/*" \
-                    -name "*.exe" ! -name "*web*.exe" \
-                    -print 2>/dev/null | sort | head -n1 || true
-                )
-              fi
-              if [ -z "${selected_package:-}" ]; then
-                selected_package=$(
-                  find src-tauri/target/release/bundle/msi \
-                    -type f -name "*.msi" \
-                    -print 2>/dev/null | sort | head -n1 || true
-                )
-              fi
-              if [ -z "${selected_package:-}" ]; then
-                selected_package=$(
-                  find src-tauri/target -type f \
-                    -path "*/release/bundle/msi/*" -name "*.msi" \
-                    -print 2>/dev/null | sort | head -n1 || true
-                )
-              fi
-              ;;
             *)
               echo "No updater selection rules for $ARTIFACT_SUFFIX" >&2
               exit 1
@@ -634,13 +373,30 @@ jobs:
           ARTIFACT_SUFFIX="$ARTIFACT_SUFFIX" \
           python3 -c "import json, os, pathlib; manifest = {'version': os.environ['APP_VERSION'], 'pub_date': os.environ['PUB_DATE'], 'platforms': {os.environ['UPDATER_TARGET']: {'url': os.environ['DEST_PACKAGE'], 'signature': os.environ['SIGNATURE']}}}; path = pathlib.Path('release-uploads') / ('manifest-' + os.environ['ARTIFACT_SUFFIX'] + '.json'); path.write_text(json.dumps(manifest, indent=2) + '\n')"
 
-      - name: Upload binaries for static site
-        # if: matrix.platform != 'windows-2022'
-        uses: actions/upload-artifact@v4
-        with:
-          name: binaries-${{ matrix.artifact_suffix }}
-          path: release-uploads
 
+      - name: Preserve native Tauri download names
+        env:
+          ROLE: ${{ matrix.artifact_suffix }}
+        run: |
+          case "$ROLE" in
+            macos-arm64) root=src-tauri/target/aarch64-apple-darwin/release/bundle ;;
+            macos-x64) root=src-tauri/target/x86_64-apple-darwin/release/bundle ;;
+            linux-x86_64) root=src-tauri/target/release/bundle ;;
+          esac
+          python3 scripts/release/package.py "$ROLE" "$root" release-uploads
+      - uses: ./.github/actions/setup-age
+      - name: Encrypt candidate for QA
+        env:
+          ROLE: ${{ matrix.artifact_suffix }}
+          CANDIDATE_RECIPIENT: ${{ vars.RELEASE_CANDIDATE_AGE_RECIPIENT }}
+        run: python3 scripts/release/candidate.py seal "$ROLE" release-uploads
+      - uses: actions/upload-artifact@v4
+        with:
+          name: candidate-${{ matrix.artifact_suffix }}
+          path: candidate.age
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 30
       - name: Delete temporary macOS signing material
         if: always() && matrix.platform == 'macos-latest'
         run: |
@@ -649,206 +405,55 @@ jobs:
           fi
           rm -f certificate.p12
 
-  package-binaries-site:
-    name: package-binaries-site
-    needs: [prepare-release, publish-tauri]
-    if: needs.prepare-release.outputs.should_release == 'true'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
+
+  stage-windows:
+    name: Stage windows-unsigned
+    needs: prepare-release
+    if: needs.prepare-release.outputs.stage == 'true'
+    runs-on: windows-2022
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
-
-      - name: Download packaged binaries
-        uses: actions/download-artifact@v4
         with:
-          pattern: binaries-*
-          path: binaries-site/frontend
-          merge-multiple: true
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+          persist-credentials: false
+      - uses: actions/setup-node@v4
         with:
-          node-version: 22.23.4
-
-      - name: Verify updater artifact signatures
+          node-version: 24.22.1
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+      - run: npm ci
+      - name: Build unsigned MSI and NSIS
+        shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y minisign
-          node scripts/verify-updater-artifacts.mjs \
-            --frontend binaries-site/frontend \
-            --tauri-config src-tauri/tauri.conf.json
-
-      - name: Merge updater manifests
+          npm run tauri -- build --bundles msi,nsis --config '{"bundle":{"createUpdaterArtifacts":false}}'
+          python scripts/release/package.py windows-unsigned src-tauri/target/release/bundle unsigned
+      - name: Install, open and uninstall both unsigned candidates
+        shell: pwsh
         run: |
-          set -euo pipefail
-          cd binaries-site/frontend
-          python3 -c "import json, os, pathlib, shutil, sys, textwrap; exec(textwrap.dedent('''\
-              frontend = pathlib.Path('.')
-              manifest_paths = sorted(frontend.glob('manifest-*.json'))
-              if not manifest_paths:
-                  print('No updater manifest fragments found; skipping merge.')
-                  sys.exit(0)
-
-              combined = {'platforms': {}}
-              version = None
-              notes = None
-              pub_date = None
-
-              for path in manifest_paths:
-                  data = json.loads(path.read_text())
-                  current_version = data.get('version')
-                  if current_version:
-                      if version is None:
-                          version = current_version
-                      elif current_version != version:
-                          print(f\"Manifest {path.name} has mismatched version {current_version} (expected {version})\", file=sys.stderr)
-                          sys.exit(1)
-                  if notes is None and data.get('notes'):
-                      notes = data['notes']
-                  if pub_date is None and data.get('pub_date'):
-                      pub_date = data['pub_date']
-
-                  platforms = data.get('platforms')
-                  if platforms is None:
-                      url = data.get('url')
-                      signature = data.get('signature')
-                      if url and signature:
-                          target_hint = path.stem.replace('manifest-', '')
-                          platforms = {target_hint: {'url': url, 'signature': signature}}
-                      else:
-                          print(f\"Manifest {path.name} missing platform data; skipping.\", file=sys.stderr)
-                          continue
-
-                  for target, payload in platforms.items():
-                      url = payload.get('url')
-                      signature = payload.get('signature')
-                      if not url or not signature:
-                          print(f\"Manifest {path.name} missing url or signature for {target}\", file=sys.stderr)
-                          sys.exit(1)
-                      filename = os.path.basename(url)
-                      final_url = f\"https://github.com/p2ppsr/peacock-wallet/releases/download/${{ needs.prepare-release.outputs.tag }}/{filename}\"
-                      combined['platforms'][target] = {'url': final_url, 'signature': signature}
-                      src = frontend / 'updater' / filename
-                      dest = frontend / filename
-                      if src.exists():
-                          shutil.copy2(src, dest)
-                      elif dest.exists():
-                          pass
-                      else:
-                          print(f\"Updater package {filename} not found for target {target}\", file=sys.stderr)
-                          sys.exit(1)
-                  path.unlink()
-
-              if not combined['platforms']:
-                  print('No updater platforms collected; nothing to write.', file=sys.stderr)
-                  sys.exit(1)
-
-              required_targets = ('darwin-aarch64', 'darwin-x86_64', 'linux-x86_64', 'windows-x86_64')
-              missing_targets = [target for target in required_targets if target not in combined['platforms']]
-              if missing_targets:
-                  print(f\"Merged updater manifest missing targets: {', '.join(missing_targets)}\", file=sys.stderr)
-                  sys.exit(1)
-
-              expected_suffixes = {
-                  'darwin-aarch64': ('.tar.gz',),
-                  'darwin-x86_64': ('.tar.gz',),
-                  'linux-x86_64': ('.appimage.tar.gz', '.appimage'),
-                  'windows-x86_64': ('.exe', '.msi')
-              }
-              for target, suffixes in expected_suffixes.items():
-                  filename = os.path.basename(combined['platforms'][target]['url']).lower()
-                  if not any(filename.endswith(suffix) for suffix in suffixes):
-                      print(
-                          f\"Updater manifest target {target} points to unexpected file type: {filename}\",
-                          file=sys.stderr
-                      )
-                      sys.exit(1)
-
-              if version:
-                  combined['version'] = version
-              if notes:
-                  combined['notes'] = notes
-              if pub_date:
-                  combined['pub_date'] = pub_date
-
-              manifest_path = frontend / 'manifest.json'
-              manifest_path.write_text(json.dumps(combined, indent=2))
-              print(f\"Wrote merged manifest to {manifest_path}\")
-
-              updater_dir = frontend / 'updater'
-              if updater_dir.exists():
-                  shutil.rmtree(updater_dir)
-          '''))"
-
-      - name: Inject release metadata into site
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          foreach ($installer in Get-ChildItem unsigned -File) {
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $installer.FullName).Hash
+            ./scripts/release/smoke-windows.ps1 -Installer $installer.FullName -Version $version -ExpectedSha256 $hash -SigningState unsigned
+          }
+      - uses: ./.github/actions/setup-age
+      - name: Encrypt exact tested installers
         env:
-          RELEASE_VERSION: ${{ needs.prepare-release.outputs.tag }}
-        run: |
-          RELEASE_DATE="$(python3 -c "import re; from pathlib import Path; content = Path('src-tauri/app.user.wallet.metainfo.xml').read_text(); match = re.search(r'<release\\b[^>]*\\bdate=\"([^\"]+)\"', content); print(match.group(1) if match else '')")"
-          if [ -z "$RELEASE_DATE" ]; then
-            echo "No release date found in src-tauri/app.user.wallet.metainfo.xml" >&2
-            exit 1
-          fi
-          cp screen.png binaries-site/frontend/peacock-dashboard.png
-          cp public/app-icon.svg binaries-site/frontend/app-icon.svg
-          sed -i "s/__RELEASE_VERSION__/${RELEASE_VERSION}/g" binaries-site/frontend/index.html
-          sed -i "s/__RELEASE_DATE__/${RELEASE_DATE}/g" binaries-site/frontend/index.html
-          sed -i "s/__RELEASE_VERSION__/${RELEASE_VERSION}/g" binaries-site/frontend/telemetry.js
-          if grep -R "__RELEASE_" binaries-site/frontend; then
-            echo "Unresolved release metadata placeholder in marketing site" >&2
-            exit 1
-          fi
-
-      - name: Validate marketing site
-        run: node scripts/check-marketing-site.mjs --rendered
-
-      - name: Check release version sync
-        if: startsWith(github.ref, 'refs/tags/')
-        run: node scripts/check-release-version.js "$GITHUB_REF_NAME"
-
-      - name: Stage GitHub Release assets and Pages site
+          CANDIDATE_RECIPIENT: ${{ vars.RELEASE_CANDIDATE_AGE_RECIPIENT }}
+        run: python scripts/release/candidate.py seal windows-unsigned unsigned
+      - uses: actions/upload-artifact@v4
+        id: upload
+        with:
+          name: candidate-windows-unsigned
+          path: candidate.age
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 30
+      - name: Identify the tested candidate for review
+        shell: bash
         env:
-          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          ARCHIVE_SHA: ${{ steps.upload.outputs.artifact-digest }}
         run: |
-          node scripts/stage-github-download-release.mjs \
-            --frontend binaries-site/frontend \
-            --output-root "$RUNNER_TEMP/github-download" \
-            --release-repo p2ppsr/peacock-wallet \
-            --release-tag "$RELEASE_TAG" \
-            --asset-prefix user-wallet \
-            --custom-domain userwallet.getmetanet.com
-
-      - name: Publish public GitHub Release assets
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
-        run: |
-          gh release upload "$RELEASE_TAG" \
-            "$RUNNER_TEMP/github-download/release-assets/"* \
-            --repo "$GITHUB_REPOSITORY" --clobber
-
-      - name: Publish GitHub Pages site
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
-        run: |
-          set -euo pipefail
-          gh auth setup-git
-          pages_repo="$RUNNER_TEMP/pages-repo"
-          if ! git clone --depth 1 --branch gh-pages "https://github.com/$GITHUB_REPOSITORY.git" "$pages_repo"; then
-            git init --initial-branch=gh-pages "$pages_repo"
-            git -C "$pages_repo" remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
-          fi
-          rsync -a --delete --exclude .git \
-            "$RUNNER_TEMP/github-download/pages/" "$pages_repo/"
-          cd "$pages_repo"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add --all
-          if git diff --cached --quiet; then
-            echo "Pages site is already current."
-            exit 0
-          fi
-          git commit -m "Publish Peacock Wallet $RELEASE_TAG"
-          git push origin HEAD:gh-pages
+          echo "Peacock source $GITHUB_SHA; stage $GITHUB_RUN_ID; unsigned artifact $ARTIFACT_ID; SHA-256 $ARCHIVE_SHA." >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,169 @@
+name: Promote reviewed Peacock release
+on:
+  workflow_dispatch:
+    inputs:
+      stage_run: {description: Approved source stage run ID, required: true, type: string}
+      unsigned_id: {description: Approved unsigned Windows artifact ID, required: true, type: string}
+      unsigned_digest: {description: Approved unsigned Windows artifact ZIP SHA-256, required: true, type: string}
+      signing_run: {description: Successful signing run ID, required: true, type: string}
+      signed_id: {description: Reviewed signed Windows artifact ID, required: true, type: string}
+      signed_digest: {description: Reviewed signed Windows artifact ZIP SHA-256, required: true, type: string}
+permissions:
+  contents: read
+concurrency:
+  group: peacock-release-promotion
+  cancel-in-progress: false
+jobs:
+  promote:
+    if: github.repository == 'p2ppsr/peacock-wallet' && github.ref == 'refs/heads/master'
+    environment: release-promotion
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: write
+      pages: write
+    env:
+      STAGE_RUN: ${{ inputs.stage_run }}
+      UNSIGNED_ID: ${{ inputs.unsigned_id }}
+      UNSIGNED_DIGEST: ${{ inputs.unsigned_digest }}
+      SIGNING_RUN: ${{ inputs.signing_run }}
+      SIGNED_ID: ${{ inputs.signed_id }}
+      SIGNED_DIGEST: ${{ inputs.signed_digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Resolve exact staged source on the default branch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          source_sha=$(python scripts/release/candidate.py source "$STAGE_RUN")
+          git fetch --no-tags origin "$source_sha"
+          # Keep release controls from this trusted workflow revision. Restore only candidate product inputs.
+          git restore --source="$source_sha" -- package.json package-lock.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock src-tauri/app.user.wallet.metainfo.xml binaries-site/frontend public/app-icon.svg screen.png
+          echo "RELEASE_SOURCE=$source_sha" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.1
+      - uses: ./.github/actions/setup-age
+      - name: Verify approved artifact identities and assemble this product's distribution
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_IDENTITY: ${{ secrets.RELEASE_CANDIDATE_AGE_IDENTITY }}
+        run: |
+          python3 scripts/release/candidate.py fetch windows-unsigned "$RUNNER_TEMP/approved" --run "$STAGE_RUN" --id "$UNSIGNED_ID" --digest "$UNSIGNED_DIGEST"
+          python3 scripts/release/candidate.py fetch windows-signed "$RUNNER_TEMP/windows-signed" --run "$SIGNING_RUN" --id "$SIGNED_ID" --digest "$SIGNED_DIGEST" --unsigned "$STAGE_RUN" "$UNSIGNED_ID" "$UNSIGNED_DIGEST"
+          for role in macos-arm64 macos-x64 linux-x86_64; do
+            python3 scripts/release/candidate.py fetch "$role" "$RUNNER_TEMP/$role" --run "$STAGE_RUN"
+          done
+          mkdir "$RUNNER_TEMP/tauri-originals"
+          for role in macos-arm64 macos-x64 linux-x86_64 windows-signed; do
+            cp -n "$RUNNER_TEMP/$role/original/"* "$RUNNER_TEMP/tauri-originals/"
+            rm -r "$RUNNER_TEMP/$role/original"
+            cp -r "$RUNNER_TEMP/$role/." binaries-site/frontend/
+          done
+          tag="v$(node -p "require('./package.json').version")"
+          node scripts/check-release-version.js "$tag"
+          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
+          echo "RELEASE_VERSION=$tag" >> "$GITHUB_ENV"
+
+      - name: Verify updater artifact signatures
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y minisign
+          node scripts/verify-updater-artifacts.mjs \
+            --frontend binaries-site/frontend \
+            --tauri-config src-tauri/tauri.conf.json
+
+      - name: Inject release metadata into site
+        run: |
+          RELEASE_DATE="$(python3 -c "import re; from pathlib import Path; content = Path('src-tauri/app.user.wallet.metainfo.xml').read_text(); match = re.search(r'<release\\b[^>]*\\bdate=\"([^\"]+)\"', content); print(match.group(1) if match else '')")"
+          if [ -z "$RELEASE_DATE" ]; then
+            echo "No release date found in src-tauri/app.user.wallet.metainfo.xml" >&2
+            exit 1
+          fi
+          cp screen.png binaries-site/frontend/peacock-dashboard.png
+          cp public/app-icon.svg binaries-site/frontend/app-icon.svg
+          sed -i "s/__RELEASE_VERSION__/${RELEASE_VERSION}/g" binaries-site/frontend/index.html
+          sed -i "s/__RELEASE_DATE__/${RELEASE_DATE}/g" binaries-site/frontend/index.html
+          sed -i "s/__RELEASE_VERSION__/${RELEASE_VERSION}/g" binaries-site/frontend/telemetry.js
+          if grep -R "__RELEASE_" binaries-site/frontend; then
+            echo "Unresolved release metadata placeholder in marketing site" >&2
+            exit 1
+          fi
+
+      - name: Validate marketing site
+        run: node scripts/check-marketing-site.mjs --rendered
+
+      - name: Stage GitHub Release assets and Pages site
+        run: |
+          node scripts/stage-github-download-release.mjs \
+            --frontend binaries-site/frontend \
+            --output-root "$RUNNER_TEMP/github-download" \
+            --release-repo p2ppsr/peacock-wallet \
+            --release-tag "$RELEASE_TAG" \
+            --asset-prefix user-wallet \
+            --custom-domain userwallet.getmetanet.com
+
+
+      - name: Publish reviewed assets and verify immutable GitHub digests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp "$RUNNER_TEMP/tauri-originals/"* "$RUNNER_TEMP/github-download/release-assets/"
+          python3 scripts/release/publish.py "$RUNNER_TEMP/github-download/release-assets"
+      - name: Publish GitHub Pages site
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh auth setup-git
+          pages_repo="$RUNNER_TEMP/pages-repo"
+          if ! git clone --depth 1 --branch gh-pages "https://github.com/$GITHUB_REPOSITORY.git" "$pages_repo"; then
+            git init --initial-branch=gh-pages "$pages_repo"
+            git -C "$pages_repo" remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          fi
+          rsync -a --delete --exclude .git \
+            "$RUNNER_TEMP/github-download/pages/" "$pages_repo/"
+          cd "$pages_repo"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add --all
+          if git diff --cached --quiet; then
+            echo "Pages site is already current."
+            exit 0
+          fi
+          git commit -m "Publish Peacock Wallet $RELEASE_TAG"
+          git push origin HEAD:gh-pages
+
+
+      - name: Verify the public Pages and GitHub Release manifests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          expected="$RUNNER_TEMP/github-download/pages/manifest.json"
+          public_manifest_matches() {
+            local url
+            for url in https://userwallet.getmetanet.com/manifest.json \
+                       https://userwallet.getmetanet.com/latest.json \
+                       https://github.com/p2ppsr/peacock-wallet/releases/latest/download/latest.json; do
+              if ! curl --fail --silent --show-error --location --connect-timeout 5 --max-time 15 \
+                       --max-filesize 1048576 "$url" -o "$RUNNER_TEMP/public-manifest.json" \
+                 || ! cmp -s "$expected" "$RUNNER_TEMP/public-manifest.json"; then
+                echo "Awaiting reviewed manifest at $url."
+                return 1
+              fi
+            done
+          }
+          if public_manifest_matches; then exit 0; fi
+          # Rebuild the existing branch-backed Pages site if GitHub did not deploy the push.
+          gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds" --silent || echo "Pages build request was not accepted; checking the public site."
+          for attempt in {1..36}; do
+            sleep 20
+            if public_manifest_matches; then exit 0; fi
+          done
+          echo "Public manifest differs from the approved release. Inspect the existing Pages build and retry this promotion."
+          exit 1

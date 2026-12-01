@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import assert from 'node:assert/strict'
+import { targets, verifyTarget } from './release/targets.mjs'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -28,7 +29,9 @@ const releaseTag = required('release-tag')
 const assetPrefix = required('asset-prefix')
 const customDomain = required('custom-domain')
 
-assert.match(releaseRepo, /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/)
+assert.equal(releaseRepo, 'p2ppsr/peacock-wallet')
+assert.equal(assetPrefix, 'user-wallet')
+assert.equal(customDomain, 'userwallet.getmetanet.com')
 assert.match(releaseTag, /^v\d+\.\d+\.\d+(?:[-+][A-Za-z0-9_.-]+)?$/)
 assert.match(customDomain, /^[A-Za-z0-9.-]+$/)
 
@@ -50,6 +53,7 @@ if (fragmentNames.length > 0) {
   for (const fragmentName of fragmentNames) {
     const fragmentPath = path.join(pagesDir, fragmentName)
     const fragment = JSON.parse(fs.readFileSync(fragmentPath, 'utf8'))
+    assert.equal('v' + fragment.version, releaseTag, 'Product and release version differ')
     if (fragment.version && manifest.version && manifest.version !== fragment.version) {
       throw new Error(`${fragmentName} has a conflicting version`)
     }
@@ -60,7 +64,8 @@ if (fragmentNames.length > 0) {
     for (const [target, payload] of Object.entries(platforms)) {
       assert.ok(payload.url && payload.signature, `${fragmentName} is incomplete for ${target}`)
       assert.ok(!manifest.platforms[target], `Duplicate updater target ${target}`)
-      const filename = path.basename(payload.url)
+      const filename = payload.url
+      verifyTarget(target, filename)
       const source = path.join(pagesDir, 'updater', filename)
       assert.ok(fs.existsSync(source), `Updater package ${filename} is missing`)
       const legacyPrefix = `${assetPrefix}-${target}`
@@ -90,8 +95,9 @@ if (fragmentNames.length > 0) {
   }
 }
 
-const requiredTargets = ['darwin-aarch64', 'darwin-x86_64', 'linux-x86_64', 'windows-x86_64']
-for (const target of requiredTargets) {
+assert.deepEqual(Object.keys(manifest.platforms).sort(), [...targets].sort())
+assert.equal('v' + manifest.version, releaseTag)
+for (const target of targets) {
   assert.ok(manifest.platforms?.[target], `Updater manifest is missing ${target}`)
 }
 fs.writeFileSync(path.join(pagesDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`)
@@ -147,6 +153,7 @@ for (const [target, payload] of Object.entries(manifest.platforms)) {
   const expectedPrefix = `${releaseBase}/`
   assert.ok(payload.url.startsWith(expectedPrefix), `${target} updater URL is not on the GitHub Release`)
   const filename = decodeURIComponent(payload.url.slice(expectedPrefix.length))
+  verifyTarget(target, filename)
   assert.ok(releaseAssets.includes(filename), `${target} updater asset ${filename} was not staged`)
   assert.ok(payload.signature, `${target} updater signature is missing`)
 }
@@ -166,6 +173,7 @@ for (const filename of releaseAssets) {
 }
 
 fs.copyFileSync(manifestPath, path.join(releaseDir, 'latest.json'))
+fs.copyFileSync(manifestPath, path.join(pagesDir, 'latest.json'))
 const redirectEntries = Object.fromEntries([...legacyRedirects].sort(([left], [right]) => left.localeCompare(right)))
 const redirectPage = `<!doctype html>
 <html lang="en">
