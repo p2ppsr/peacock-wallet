@@ -2,7 +2,12 @@ import AppKit
 import ApplicationServices
 import CoreGraphics
 
-enum WitnessError: Error { case unavailable, timeout, press }
+enum WitnessError: Int32, Error {
+    case unavailable = 1, timeout, press
+    case menuBar = 10, menuHeading, menuOpen, menuItem, menuSelection
+    case confirmationTitle, confirmationExplanation, laterButton, continueButton, confirmationChoice, dismissal
+    case quitTitle, quitExplanation
+}
 
 func attribute(_ node: AXUIElement, _ key: CFString) -> CFTypeRef? {
     var value: CFTypeRef?
@@ -11,14 +16,18 @@ func attribute(_ node: AXUIElement, _ key: CFString) -> CFTypeRef? {
 }
 
 func locate(_ app: AXUIElement, label: String, roles: Set<String>? = nil) -> AXUIElement? {
-    var pending = [app]
+    // AppKit modal windows need not be in the application's ordinary children.
+    var pending = [app] + (attribute(app, kAXWindowsAttribute as CFString) as? [AXUIElement] ?? [])
     var visited = Set<AXUIElement>()
     while let node = pending.popLast(), visited.count < 1800 {
         guard visited.insert(node).inserted else { continue }
         let role = attribute(node, kAXRoleAttribute as CFString) as? String
         let allowed = roles.map { $0.contains(role ?? "") } ?? true
         let names = [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute]
-        if allowed && names.contains(where: { attribute(node, $0 as CFString) as? String == label }) {
+        if allowed && names.contains(where: { key in
+            let value = attribute(node, key as CFString)
+            return value as? String == label || (value as? NSAttributedString)?.string == label
+        }) {
             return node
         }
         pending += attribute(node, kAXChildrenAttribute as CFString) as? [AXUIElement] ?? []
@@ -26,24 +35,25 @@ func locate(_ app: AXUIElement, label: String, roles: Set<String>? = nil) -> AXU
     return nil
 }
 
-func waitFor(_ app: AXUIElement, _ title: String, roles: Set<String>? = nil) throws -> AXUIElement {
+func waitFor(_ app: AXUIElement, _ title: String, roles: Set<String>? = nil,
+             failure: WitnessError = .timeout) throws -> AXUIElement {
     let deadline = Date().addingTimeInterval(24)
     repeat {
         if let node = locate(app, label: title, roles: roles) { return node }
         Thread.sleep(forTimeInterval: 0.25)
     } while Date() < deadline
-    throw WitnessError.timeout
+    throw failure
 }
 
 func childElement(_ node: AXUIElement, _ key: CFString) throws -> AXUIElement {
     guard let element = attribute(node, key), CFGetTypeID(element) == AXUIElementGetTypeID()
-    else { throw WitnessError.unavailable }
+    else { throw WitnessError.menuBar }
     return element as! AXUIElement
 }
 
-func press(_ element: AXUIElement) throws {
+func press(_ element: AXUIElement, failure: WitnessError = .press) throws {
     guard AXUIElementPerformAction(element, kAXPressAction as CFString) == .success
-    else { throw WitnessError.press }
+    else { throw failure }
 }
 
 func menuAction(_ app: AXUIElement, action: String) throws {
@@ -55,12 +65,12 @@ func menuAction(_ app: AXUIElement, action: String) throws {
     }
     let menu: AXUIElement
     if tray {
-        guard items.count == 1 else { throw WitnessError.unavailable }
+        guard items.count == 1 else { throw WitnessError.menuHeading }
         menu = items[0]
     } else {
         guard let walletMenu = items.first(where: {
             attribute($0, kAXTitleAttribute as CFString) as? String == "Peacock Wallet"
-        }) else { throw WitnessError.unavailable }
+        }) else { throw WitnessError.menuHeading }
         menu = walletMenu
     }
     let label: String
@@ -70,20 +80,21 @@ func menuAction(_ app: AXUIElement, action: String) throws {
     case "connect": label = "Connect browser apps securely…"
     default: throw WitnessError.unavailable
     }
-    try press(menu)
-    try press(try waitFor(menu, label, roles: ["AXMenuItem"]))
+    try press(menu, failure: .menuOpen)
+    let item = try waitFor(menu, label, roles: ["AXMenuItem"], failure: .menuItem)
+    try press(item, failure: .menuSelection)
 }
 
 func walletConfirmation(_ app: AXUIElement, proceed: Bool) throws {
-    _ = try waitFor(app, "Connect browser apps securely")
-    _ = try waitFor(app, "Some browser apps use HTTPS to reach this wallet on your Mac. Continue to let macOS ask an administrator to trust the wallet’s local certificate.")
-    let later = try waitFor(app, "Not now", roles: ["AXButton"])
-    let confirm = try waitFor(app, "Continue", roles: ["AXButton"])
-    try press(proceed ? confirm : later)
+    _ = try waitFor(app, "Connect browser apps securely", failure: .confirmationTitle)
+    _ = try waitFor(app, "Some browser apps use HTTPS to reach this wallet on your Mac. Continue to let macOS ask an administrator to trust the wallet’s local certificate.", failure: .confirmationExplanation)
+    let later = try waitFor(app, "Not now", roles: ["AXButton"], failure: .laterButton)
+    let confirm = try waitFor(app, "Continue", roles: ["AXButton"], failure: .continueButton)
+    try press(proceed ? confirm : later, failure: .confirmationChoice)
     if !proceed {
         let deadline = Date().addingTimeInterval(10)
         while locate(app, label: "Not now", roles: ["AXButton"]) != nil {
-            guard Date() < deadline else { throw WitnessError.timeout }
+            guard Date() < deadline else { throw WitnessError.dismissal }
             Thread.sleep(forTimeInterval: 0.1)
         }
     }
@@ -123,8 +134,8 @@ do {
         try walletConfirmation(app, proceed: CommandLine.arguments[1] == "confirm")
         exit(0)
     case "quit-guidance":
-        _ = try waitFor(app, "Quitting Peacock Wallet")
-        _ = try waitFor(app, "Finish or cancel the macOS authorization. The wallet will quit when you’re done.")
+        _ = try waitFor(app, "Quitting Peacock Wallet", failure: .quitTitle)
+        _ = try waitFor(app, "Finish or cancel the macOS authorization. The wallet will quit when you’re done.", failure: .quitExplanation)
         exit(0)
     case "navigate":
         running.activate()
@@ -137,6 +148,8 @@ do {
         try press(control)
         _ = try waitFor(app, next)
     }
+} catch let error as WitnessError {
+    exit(error.rawValue)
 } catch {
     exit(1)
 }

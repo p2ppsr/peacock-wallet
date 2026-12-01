@@ -178,13 +178,25 @@ def require_quiet_mac(helper, decision, env):
     require(not consent_windows(helper, env), "Unexpected native authorization window")
 
 
+# The native helper emits only numeric phase codes. Never print application output or argv.
+CONTROL_FAILURES = {
+    10: "menu bar unavailable", 11: "wallet menu missing", 12: "wallet menu did not open",
+    13: "menu item missing", 14: "menu item did not activate",
+    15: "confirmation title missing", 16: "confirmation explanation missing",
+    17: "Not now button missing", 18: "Continue button missing",
+    19: "confirmation button did not activate", 20: "confirmation stayed open",
+    21: "pending Quit title missing", 22: "pending Quit explanation missing",
+}
+
+
 def wallet_control(helper, operation, process, env):
     try:
         quiet([helper, operation, str(process.pid)], env=env)
     except subprocess.CalledProcessError as error:
         if error.returncode == 77:
             raise CheckFailure("Hosted accessibility permission unavailable") from None
-        raise CheckFailure("Mac wallet control unavailable: " + operation) from None
+        failure = CONTROL_FAILURES.get(error.returncode, "native control failed")
+        raise CheckFailure(f"Mac wallet control {operation}: {failure}") from None
 
 
 def ordinary_mac_quit(helper, process, decision, env):

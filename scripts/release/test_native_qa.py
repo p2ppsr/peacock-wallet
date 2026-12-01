@@ -59,6 +59,14 @@ class NativeQA(unittest.TestCase):
         self.assertNotEqual(rejected.returncode, 0)
         self.assertNotIn(b"invalid requirement specification", rejected.stderr.lower())
 
+    def test_native_ui_failure_only_reports_the_control_and_public_phase(self):
+        for code, report in [(15, "confirmation title missing"), (17, "Not now button missing"),
+                             (1, "native control failed")]:
+            failure = subprocess.CalledProcessError(code, ["private-path"], stderr=b"private context")
+            with patch.object(native, "quiet", side_effect=failure), \
+                    self.assertRaisesRegex(native.CheckFailure, f"^Mac wallet control not-now: {report}$"):
+                native.wallet_control("private-path", "not-now", Mock(pid=123), {})
+
     def test_mac_issuer_and_unsolicited_trust_are_rejected(self):
         self.assertIn('certificate leaf[subject.OU] = "A1B2C3D4E5"', native.apple_requirement("A1B2C3D4E5"))
         with self.assertRaises(ValueError):
