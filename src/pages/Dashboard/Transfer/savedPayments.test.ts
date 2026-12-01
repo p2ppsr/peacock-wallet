@@ -43,7 +43,7 @@ function fixture() {
 
 afterEach(() => vi.restoreAllMocks())
 
-function quoteFixture() {
+function quoteFixture(commissionPurpose = 'service-charge') {
   const base = fixture()
   const reference = 'cGVhY29jaw=='
   const pendingSignActions: Wallet['pendingSignActions'] = {}
@@ -56,7 +56,7 @@ function quoteFixture() {
     tx.addOutput({ satoshis: 10, lockingScript: LockingScript.fromHex('51') })
     tx.addOutput({ satoshis: 14, lockingScript: LockingScript.fromHex('51'), change: true })
     pendingSignActions[reference] = { reference, tx, amount: 36,
-      dcr: { outputs: [{ vout: 1, providedBy: 'storage', purpose: 'service-charge', satoshis: 10 }] }
+      dcr: { outputs: [{ vout: 1, providedBy: 'storage', purpose: commissionPurpose, satoshis: 10 }] }
     } as Wallet['pendingSignActions'][string]
     return { signableTransaction: { reference, tx: tx.toAtomicBEEF() } }
   })
@@ -67,8 +67,8 @@ function quoteFixture() {
 }
 
 describe('saved PeerPay transfers', () => {
-  it('reviews the exact labelled action before signing it and delivers one token', async () => {
-    const { run, review, wallet, relay, reference } = quoteFixture()
+  it.each(['service-charge', 'storage-commission'])('reviews %s before signing the labelled action and delivers one token', async purpose => {
+    const { run, review, wallet, relay, reference } = quoteFixture(purpose)
     let approve: (value: boolean) => void
     review.mockImplementation(() => new Promise(resolve => { approve = resolve }))
     const send = run()

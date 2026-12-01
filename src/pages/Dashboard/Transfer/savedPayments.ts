@@ -115,7 +115,8 @@ function inspectPlan(wallet: Wallet, reference: string, unsigned: Transaction, r
     throw new SavedPaymentError('The exact pending payment is unavailable.')
   }
   const networkFee = unsigned.getFee()
-  const serviceOutputs = plan.dcr.outputs.filter(output => output.providedBy === 'storage' && output.purpose === 'service-charge')
+  const serviceOutputs = plan.dcr.outputs.filter(output => output.providedBy === 'storage' &&
+    (output.purpose === 'service-charge' || output.purpose === 'storage-commission'))
   const storageFee = serviceOutputs[0]?.satoshis ?? 0
   if (serviceOutputs.length > 1 || serviceOutputs.some(output => unsigned.outputs[output.vout]?.satoshis !== output.satoshis) ||
       ![recipientAmount, networkFee, storageFee, plan.amount].every(value => Number.isSafeInteger(value) && value >= 0) ||
