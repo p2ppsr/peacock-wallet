@@ -1,3 +1,4 @@
+import { useSingleAccessDecision } from '../../hooks/useSingleAccessDecision'
 import { useContext } from 'react'
 import { DialogContent, DialogActions, Button, Typography, Stack } from '@mui/material'
 import CustomDialog from '../CustomDialog'
@@ -57,6 +58,7 @@ const BasketAccessHandler = () => {
 
     // Handle denying the top request in the queue
     const handleDeny = async () => {
+    if (granting) return
         if (basketRequests.length > 0) {
             managers.permissionsManager?.denyPermission(basketRequests[0].requestID)
         }
@@ -64,14 +66,7 @@ const BasketAccessHandler = () => {
     }
 
     // Handle granting the top request in the queue
-    const handleGrant = async () => {
-        if (basketRequests.length > 0) {
-            managers.permissionsManager?.grantPermission({
-                requestID: basketRequests[0].requestID
-            })
-        }
-        advanceBasketQueue()
-    }
+    const { grant, busy: granting } = useSingleAccessDecision(managers.permissionsManager, basketRequests[0], advanceBasketQueue, 'basket-access-changed')
 
     if (!basketAccessModalOpen || !currentRequest) return null
 
@@ -131,20 +126,19 @@ const BasketAccessHandler = () => {
             </DialogContent>
 
             <DialogActions sx={{ justifyContent: 'space-between' }}>
-                <Button 
+                <Button
                     onClick={handleDeny}
                     variant="text"
                     color="inherit"
                 >
                     No, keep blocked
                 </Button>
-                <Button 
-                    onClick={handleGrant}
+                <Button disabled={granting} variant="outlined" onClick={() => void grant(true)}>Save access…</Button>
+        <Button
+                    disabled={granting} onClick={() => void grant(false)}
                     variant="contained"
                     color="primary"
-                >
-                    Allow this app
-                </Button>
+                >Allow once</Button>
             </DialogActions>
         </CustomDialog>
     )

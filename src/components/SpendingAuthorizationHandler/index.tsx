@@ -1,3 +1,7 @@
+import { toast } from 'react-toastify'
+import { PermissionFeeCancelled, verifySavedLimit } from '../../permissionFeeConsent'
+import { notifyWalletBalanceUpdated } from '../../walletBalanceEvents'
+import { useRef } from 'react'
 import { useContext, useState, useEffect } from 'react'
 import {
   DialogContent,
@@ -35,21 +39,37 @@ const SpendingAuthorizationHandler: React.FC = () => {
   const [showLineItems, setShowLineItems] = useState(false)
 
   const handleCancel = () => {
+    if (decisionInProgress.current) return
     if (spendingRequests.length > 0) {
       managers.permissionsManager!.denyPermission(spendingRequests[0].requestID)
     }
     advanceSpendingQueue()
   }
 
+  const decisionInProgress = useRef(false)
   const handleGrant = async ({ singular = true, amount }: { singular?: boolean, amount?: number }) => {
-    if (spendingRequests.length > 0) {
-      managers.permissionsManager!.grantPermission({
-        requestID: spendingRequests[0].requestID,
-        ephemeral: singular,
-        amount
-      })
+    const request = spendingRequests[0]
+    const pm = managers.permissionsManager
+    if (!request || !pm || decisionInProgress.current) return
+    decisionInProgress.current = true
+    try {
+      await pm.grantPermission({ requestID: request.requestID, ephemeral: singular, amount })
+      if (!singular && amount !== undefined) {
+        if (!await verifySavedLimit(pm, request.originator, amount)) {
+          toast.warning('The monthly limit could not be confirmed. Check Manage App before trying again.')
+        } else {
+          window.dispatchEvent(new CustomEvent('spending-authorization-changed', { detail: { op: 'grant', originator: request.originator } }))
+        }
+      }
+      advanceSpendingQueue(request.requestID)
+    } catch (error) {
+      if (error instanceof PermissionFeeCancelled) return
+      toast.error('Couldn’t confirm the outcome. Check Activity and the app’s saved limit before trying again.')
+      advanceSpendingQueue(request.requestID)
+    } finally {
+      decisionInProgress.current = false
+      notifyWalletBalanceUpdated()
     }
-    advanceSpendingQueue()
   }
 
   // Helper function to figure out the upgrade amount (note: consider moving to utils)

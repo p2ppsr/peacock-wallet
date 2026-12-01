@@ -1,3 +1,6 @@
+import { toast } from 'react-toastify'
+import { PermissionFeeCancelled } from '../../permissionFeeConsent'
+import { useRef } from 'react'
 import { useContext, useEffect, useMemo, useState } from 'react'
 import {
   DialogContent,
@@ -26,7 +29,7 @@ const CounterpartyPermissionHandler = () => {
 
   const currentRequest = counterpartyPermissionRequests[0]
 
-  const protocolKey = (p: any) => `${p?.protocolID?.[0] ?? ''}|${p?.protocolID?.[1] ?? ''}`
+  const protocolKey = (p: { protocolName?: string; protocolID?: [number, string] }) => p.protocolName ?? p.protocolID?.[1] ?? ''
   const [checkedProtocolKeys, setCheckedProtocolKeys] = useState<Set<string>>(new Set())
 
   useEffect(() => {
@@ -54,36 +57,24 @@ const CounterpartyPermissionHandler = () => {
     advanceCounterpartyPermissionQueue()
   }
 
-  const handleGrant = async () => {
-    if (currentRequest?.requestID) {
-      try {
-        const selectedProtocols = (currentRequest.permissions?.protocols || []).filter(p => checkedProtocolKeys.has(protocolKey(p)))
-        await (managers.permissionsManager as any)?.grantCounterpartyPermission?.({
-          requestID: currentRequest.requestID,
-          granted: {
-            protocols: selectedProtocols
-          },
-          expiry: 0
-        })
-
-        try {
-          const { originator, counterparty } = currentRequest
-          const normOriginator = originator ? originator.replace(/^https?:\/\//, '') : originator
-          window.dispatchEvent(new CustomEvent('protocol-permissions-changed', {
-            detail: {
-              op: 'grant-counterparty',
-              originator: normOriginator,
-              counterparty
-            }
-          }))
-        } catch {
-          // Ignore best-effort UI refresh notifications.
-        }
-      } catch (e) {
-        console.error('Error granting counterparty permissions:', e)
-      }
-    }
-    advanceCounterpartyPermissionQueue()
+  const working = useRef(false)
+  const handleGrant = async (remember: boolean) => {
+    if (!currentRequest || working.current || !managers.permissionsManager) return
+    working.current = true
+    const { requestID, originator, counterparty } = currentRequest
+    try {
+      await managers.permissionsManager.grantCounterpartyPermission({
+        requestID, granted: { protocols: remember ? (currentRequest.permissions?.protocols ?? []).filter(p => checkedProtocolKeys.has(protocolKey(p))).map(protocol => ({ protocolName: protocol.protocolName ?? protocol.protocolID?.[1], description: protocol.description })) : [] }, expiry: 0
+      })
+      if (remember) window.dispatchEvent(new CustomEvent('protocol-permissions-changed', {
+        detail: { op: 'grant-counterparty', originator, counterparty }
+      }))
+      advanceCounterpartyPermissionQueue(requestID)
+    } catch (error) {
+      if (error instanceof PermissionFeeCancelled) return
+      toast.error('Couldn’t confirm the permission change. Check Manage App before trying again.')
+      advanceCounterpartyPermissionQueue(requestID)
+    } finally { working.current = false }
   }
 
   if (!counterpartyPermissionModalOpen || !currentRequest) return null
@@ -172,7 +163,8 @@ const CounterpartyPermissionHandler = () => {
         <Button onClick={handleDeny} variant="outlined" color="inherit">
           Deny
         </Button>
-        <Button onClick={handleGrant} variant="contained" color="primary">
+        <Button variant="contained" onClick={() => void handleGrant(false)}>Ask for each action</Button>
+        <Button onClick={() => void handleGrant(true)} variant="contained" color="primary">
           Allow Selected
         </Button>
       </DialogActions>

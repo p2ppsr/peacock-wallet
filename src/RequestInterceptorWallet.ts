@@ -1,3 +1,5 @@
+import { isAppPaused } from './deviceAppAccess';
+import { notifyWalletBalanceUpdated } from './walletBalanceEvents';
 import {
   WalletInterface,
   OriginatorDomainNameStringUnder250Bytes,
@@ -65,7 +67,8 @@ export class RequestInterceptorWallet implements WalletInterface {
     private readonly updateRecentApp: (
       profileId: string,
       origin: OriginatorDomainNameStringUnder250Bytes
-    ) => Promise<void> | void
+    ) => Promise<void> | void,
+    private readonly deviceAccess: Pick<Storage, 'getItem'>
   ) { }
 
   /**
@@ -97,8 +100,12 @@ export class RequestInterceptorWallet implements WalletInterface {
   private passthrough<TArgs, TResult>(
     fn: (args: TArgs, origin?: OriginatorDomainNameStringUnder250Bytes) => Promise<TResult>,
     args: TArgs,
-    originator?: OriginatorDomainNameStringUnder250Bytes
+    originator?: OriginatorDomainNameStringUnder250Bytes,
+    aborting = false
   ): Promise<TResult> {
+    if (originator && !aborting && isAppPaused(this.deviceAccess, originator)) {
+      return Promise.reject(new Error('This app is paused on this device. Resume it in Manage App to continue.'));
+    }
     this.record(originator);
     // Preserve `this` binding for underlying wallet methods.
     return fn.call(this.underlying, args, originator);
@@ -183,21 +190,21 @@ export class RequestInterceptorWallet implements WalletInterface {
     args: CreateActionArgs,
     originator?: OriginatorDomainNameStringUnder250Bytes
   ): Promise<CreateActionResult> {
-    return this.passthrough(this.underlying.createAction, args, originator);
+    return this.passthrough(this.underlying.createAction, args, originator).finally(notifyWalletBalanceUpdated);
   }
 
   async signAction(
     args: SignActionArgs,
     originator?: OriginatorDomainNameStringUnder250Bytes
   ): Promise<SignActionResult> {
-    return this.passthrough(this.underlying.signAction, args, originator);
+    return this.passthrough(this.underlying.signAction, args, originator).finally(notifyWalletBalanceUpdated);
   }
 
   async abortAction(
     args: AbortActionArgs,
     originator?: OriginatorDomainNameStringUnder250Bytes
   ): Promise<AbortActionResult> {
-    return this.passthrough(this.underlying.abortAction, args, originator);
+    return this.passthrough(this.underlying.abortAction, args, originator, true).finally(notifyWalletBalanceUpdated);
   }
 
   async listActions(
@@ -211,7 +218,7 @@ export class RequestInterceptorWallet implements WalletInterface {
     args: InternalizeActionArgs,
     originator?: OriginatorDomainNameStringUnder250Bytes
   ): Promise<InternalizeActionResult> {
-    return this.passthrough(this.underlying.internalizeAction, args, originator);
+    return this.passthrough(this.underlying.internalizeAction, args, originator).finally(notifyWalletBalanceUpdated);
   }
 
   async listOutputs(

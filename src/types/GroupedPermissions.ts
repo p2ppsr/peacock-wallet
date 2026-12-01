@@ -32,7 +32,8 @@ export interface GroupedPermissions {
 export interface CounterpartyPermissions {
   description?: string
   protocols: Array<{
-    protocolID: [number, string]
+    protocolName?: string
+    protocolID?: [number, string]
     description: string
   }>
 }

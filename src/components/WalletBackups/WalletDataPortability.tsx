@@ -57,11 +57,14 @@ const names: Record<(typeof ARCHIVE_TABLES)[number], string> = {
 const date = (value?: string) =>
   value ? new Date(value).toLocaleString() : 'No completed synchronization recorded';
 
+export const archiveChainLabel = (chain?: 'main' | 'test' | 'ttn') =>
+  chain === 'main' ? 'Mainnet' : chain === 'test' ? 'Testnet' : chain === 'ttn' ? 'TerraTestNet' : 'Unknown network';
+
 export function ArchivePreview({ summary }: { summary: ArchiveSummary }) {
   return (
     <Stack spacing={1}>
       <Typography variant="body2">
-        Network: {summary.chain === 'main' ? 'Mainnet' : summary.chain === 'ttn' ? 'TerraTestNet' : 'Testnet'} · Exported{' '}
+        Network: {archiveChainLabel(summary.chain)} · Exported{' '}
         {date(summary.exportedAt)}
       </Typography>
       <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>
@@ -390,7 +393,7 @@ export default function WalletDataPortability() {
                     </Typography>
                     <Typography variant="caption">
                       {date(job.createdAt)} ·{' '}
-                      {job.summary?.chain === 'ttn' ? 'TerraTestNet' : job.summary?.chain === 'test' ? 'Testnet' : 'Mainnet'} ·{' '}
+                      {archiveChainLabel(job.summary?.chain)} ·{' '}
                       {job.summary?.totalRecords.toLocaleString()} records
                     </Typography>
                     <Stack direction="row" alignItems="center" spacing={1}>
@@ -485,7 +488,7 @@ export default function WalletDataPortability() {
                     <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>
                       Source: {source.copiedFrom} → consistent device snapshot
                       <br />
-                      Network: {source.chain === 'ttn' ? 'TerraTestNet' : source.chain === 'main' ? 'Mainnet' : 'Testnet'}
+                      Network: {archiveChainLabel(source.chain)}
                       <br />
                       Last completed synchronization: {date(source.lastSyncedAt)}
                     </Typography>
@@ -615,9 +618,16 @@ export default function WalletDataPortability() {
             {(mode === 'review' || mode === 'activate') && selected?.summary && (
               <>
                 <ArchivePreview summary={selected.summary} />
+                {selected.balanceReview && (
+                  <Alert severity={selected.balanceReview.consistent ? 'info' : 'warning'}>
+                    {selected.balanceReview.consistent
+                      ? `Available in this backup: ${selected.balanceReview.reconstructedSats.toLocaleString()} sats. Verified against its transaction records.`
+                      : 'The available balance could not be verified from this backup. Keep using your current wallet. Synchronize it and export a fresh copy.'}
+                  </Alert>
+                )}
                 <Alert severity={matching ? 'success' : 'info'}>
                   {matching
-                    ? 'The file matches the current wallet identity and network. Data is verified; account keys remain separate.'
+                    ? 'The file matches the current wallet identity and network. The restored records match the file. Account keys remain separate.'
                     : 'This copy is separate from the current wallet. Recover the matching account keys and select the matching network to use it. A file alone cannot grant signing authority.'}
                 </Alert>
                 {mode === 'review' && (
@@ -663,6 +673,7 @@ export default function WalletDataPortability() {
                           locked ||
                           selected.state === 'merging' ||
                           selected.state === 'active' ||
+                          selected.balanceReview?.consistent === false ||
                           (selected.summary.chain !== currentChain || (!!currentIdentity && !matching))
                         }
                         onClick={() => {

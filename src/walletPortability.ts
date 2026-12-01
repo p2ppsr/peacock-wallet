@@ -40,6 +40,7 @@ export interface ArchiveSource {
 }
 
 export const PORTABILITY_MESSAGES = {
+  balance: 'This copy’s recorded inputs and available balance do not agree. Keep your current wallet active. Synchronize the source wallet and export a fresh copy.',
   incomplete:
     'The device copy is missing records required for a complete archive. Synchronize it again before exporting; no incomplete file was written.',
   memory:

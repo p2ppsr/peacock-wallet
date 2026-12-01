@@ -1,3 +1,7 @@
+import { useRef } from 'react'
+import { toast } from 'react-toastify'
+import { PermissionFeeCancelled, verifySavedLimit } from '../../permissionFeeConsent'
+import { notifyWalletBalanceUpdated } from '../../walletBalanceEvents'
 import { useState, useEffect, useContext, useMemo, useCallback, type ReactNode } from 'react'
 import {
   DialogContent,
@@ -110,6 +114,7 @@ const GroupPermissionHandler = () => {
   const [spendingAmountSats, setSpendingAmountSats] = useState<number | null>(null)
   const [spendingAmountDirty, setSpendingAmountDirty] = useState<boolean>(false)
   const [isGranting, setIsGranting] = useState(false)
+  const decisionInProgress = useRef(false)
   const [showDetails, setShowDetails] = useState(false)
 
   const isPeerGroupedRequest = useMemo(() => {
@@ -214,20 +219,25 @@ const GroupPermissionHandler = () => {
     setSpendingAmount(prev => (prev === next ? prev : next))
   }, [spendingAuthorization, spendingAmountDirty, spendingAmountSats, formatInputFromSats])
 
-  const handleCancel = async () => {
-    // Dismiss the current group permission request so we fall back to individual prompts
-    if (requestID) {
-      try {
-        await (managers?.permissionsManager as any)?.dismissGroupedPermission?.(requestID)
-      } catch (error) {
-        console.error('Error dismissing group permission:', error)
-      }
-    }
-
-    advanceGroupQueue()
+  const finishWithoutSaving = async (deny: boolean) => {
+    if (!requestID || decisionInProgress.current) return
+    const pm = managers.permissionsManager
+    if (!pm) return
+    decisionInProgress.current = true
+    setIsGranting(true)
+    try {
+      if (deny) await pm.denyGroupedPermission(requestID)
+      else await pm.dismissGroupedPermission(requestID)
+      advanceGroupQueue(requestID)
+    } catch {
+      toast.error('Couldn’t confirm the request. Check its status in the app.')
+    } finally { decisionInProgress.current = false; setIsGranting(false) }
   }
+  const handleCancel = () => finishWithoutSaving(false)
 
   const handleGrant = async () => {
+    if (decisionInProgress.current) return
+    decisionInProgress.current = true
     setIsGranting(true)
     try {
       // Grant only the checked items. Unchecked items fall back to individual prompts.
@@ -251,14 +261,21 @@ const GroupPermissionHandler = () => {
       let grantedSuccessfully = false
       if (requestID) {
         try {
-          await managers?.permissionsManager.grantGroupedPermission({
+          const pm = managers.permissionsManager
+          if (!pm) throw new Error('Wallet unavailable')
+          await pm.grantGroupedPermission({
             requestID,
             granted: granted as GroupedPermissions,
             expiry: 0 // Never expires
           })
+          if (granted.spendingAuthorization && !await verifySavedLimit(pm, originator, granted.spendingAuthorization.amount)) {
+            toast.warning('The monthly limit could not be confirmed. Check Manage App before trying again.')
+          }
           grantedSuccessfully = true
         } catch (error) {
-          console.error('Error granting group permission:', error)
+          if (error instanceof PermissionFeeCancelled) return
+          toast.error('Couldn’t confirm the saved choices. Check Manage App before trying again.')
+          advanceGroupQueue(requestID)
         }
       }
 
@@ -280,9 +297,11 @@ const GroupPermissionHandler = () => {
         } catch {
           // ignore
         }
-        advanceGroupQueue()
+        advanceGroupQueue(requestID ?? undefined)
       }
     } finally {
+      notifyWalletBalanceUpdated()
+      decisionInProgress.current = false
       setIsGranting(false)
     }
   }
@@ -690,7 +709,7 @@ const GroupPermissionHandler = () => {
         }}
       >
         <Button
-          onClick={handleCancel}
+          onClick={() => void finishWithoutSaving(true)}
           variant='outlined'
           disabled={isGranting}
           size='large'
@@ -700,6 +719,7 @@ const GroupPermissionHandler = () => {
         >
           Deny
         </Button>
+        <Button variant="contained" onClick={handleCancel} disabled={isGranting}>Ask for each action</Button>
         <Button
           variant='contained'
           color='primary'
@@ -711,7 +731,7 @@ const GroupPermissionHandler = () => {
           data-testid="group-permission-allow"
           data-proofrun="group-permission-allow"
         >
-          {isGranting ? 'Granting...' : isPeerGroupedRequest ? 'Trust Peer' : 'Allow Access'}
+          {isGranting ? 'Saving…' : 'Save selected access…'}
         </Button>
       </DialogActions>
     </CustomDialog>

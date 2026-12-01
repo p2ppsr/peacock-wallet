@@ -1,5 +1,6 @@
+import { usePaymentReview } from '../../../hooks/usePaymentReview'
 // src/routes/PeerPayRoute.tsx
-import { useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert,
   AlertTitle,
@@ -48,6 +49,10 @@ export type PeerPayRouteProps = {
 }
 
 type PaymentFormProps = {
+  walletClient: WalletInterface | null
+  senderIdentity: string
+  chain: string
+  adminOriginator: string
   peerPay: PeerPayClient | null
   messageBoxHost: string
   onSent?: () => void
@@ -62,7 +67,7 @@ type ResolvedIdentity = {
   avatarURL?: string
 }
 
-function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, identityClient }: PaymentFormProps) {
+function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, identityClient, walletClient, senderIdentity, chain, adminOriginator }: PaymentFormProps) {
   const [searchValue, setSearchValue] = useState(defaultRecipient ?? '')
   const [options, setOptions] = useState<ResolvedIdentity[]>([])
   const [amount, setAmount] = useState<number>(0)
@@ -74,7 +79,8 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, identi
   const [resolvedIdentity, setResolvedIdentity] = useState<ResolvedIdentity | null>(defaultRecipient ? { identityKey: defaultRecipient } : null)
   const [sendError, setSendError] = useState<string | null>(null)
   const [lastSent, setLastSent] = useState<{ identity: ResolvedIdentity; amount: number } | null>(null)
-  const [confirmOpen, setConfirmOpen] = useState(false)
+  const sendingRef = useRef(false)
+  const lookupGeneration = useRef(0)
   const [searchLoading, setSearchLoading] = useState(false)
 
   const identityKeyPattern = /^[0-9a-f]{20,}$/i
@@ -122,6 +128,7 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, identi
   }, [converterReady, amountInput, selectedCurrency, convertToSats])
 
   const fetchIdentities = useCallback(async (query: string) => {
+    const generation = ++lookupGeneration.current
     if (!identityClient) return
     const trimmed = query.trim()
     if (!trimmed || trimmed.length < 2) {
@@ -141,15 +148,19 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, identi
         avatarURL: item.avatarURL
       }))
 
-      setOptions(mapped)
+      if (generation === lookupGeneration.current) setOptions(mapped)
     } catch (error) {
-      setOptions([])
+      if (generation === lookupGeneration.current) setOptions([])
     } finally {
-      setSearchLoading(false)
+      if (generation === lookupGeneration.current) setSearchLoading(false)
     }
   }, [identityClient])
 
-  const handleSearchChange = useCallback((_: unknown, value: string) => {
+  const handleSearchChange = useCallback((_: unknown, value: string, reason: string) => {
+    if (reason === 'reset' || reason === 'selectOption') return
+    lookupGeneration.current += 1
+    setSearchLoading(false)
+    setResolvedIdentity(previous => previous?.identityKey === value.trim() ? previous : null)
     setSearchValue(value)
     const trimmed = value.trim()
 
@@ -162,6 +173,8 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, identi
   }, [fetchIdentities])
 
   const handleSelectIdentity = useCallback((_: unknown, value: ResolvedIdentity | string | null) => {
+    lookupGeneration.current += 1
+    setSearchLoading(false)
     if (value === null) {
       setSearchValue('')
       setResolvedIdentity(null)
@@ -207,13 +220,22 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, identi
         ? null
         : 'Identity keys are hex values. Paste a full key or search above.'
 
-  const canSend = peerPay !== null && hasRecipient && isRecipientLikelyValid && amount > 0 && !sending
+  const canSend = !!walletClient && !!senderIdentity && peerPay !== null && hasRecipient && isRecipientLikelyValid && amount > 0 && !sending
 
+  const { confirmOpen, setConfirmOpen, assertCurrent } = usePaymentReview({
+    wallet: walletClient, client: peerPay, sender: senderIdentity, recipient: effectiveRecipient,
+    chain, amount, route: 'identity', host: messageBoxHost
+  }, setSendError)
   const performSend = async () => {
-    if (!peerPay) return
+    if (!canSend || !peerPay || !walletClient || sendingRef.current) return
+    sendingRef.current = true
     try {
       setSending(true)
       setSendError(null)
+      assertCurrent()
+      const { publicKey } = await walletClient.getPublicKey({ identityKey: true }, adminOriginator)
+      if (publicKey !== senderIdentity) throw new Error('The sending wallet changed. Review this payment again.')
+      assertCurrent()
       await peerPay.sendLivePayment({
         recipient: effectiveRecipient,
         amount
@@ -230,6 +252,7 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, identi
       setSendError(message)
       toast.error(message)
     } finally {
+      sendingRef.current = false
       setSending(false)
       setConfirmOpen(false)
     }
@@ -368,6 +391,7 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, identi
         <DialogTitle>Confirm payment</DialogTitle>
         <DialogContent dividers>
           <Stack spacing={2}>
+            <Typography variant="body2">From {shortKey(senderIdentity)} · {chain === 'ttn' ? 'TerraTestNet' : chain === 'main' ? 'Mainnet' : 'Testnet'}</Typography>
             <Box>
               <Typography variant="overline" color="text.secondary">Recipient</Typography>
               <Typography variant="body1" fontWeight={600}>
@@ -852,6 +876,7 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
                 peerPay={peerPay}
                 messageBoxHost={environment.messageBoxHost}
                 onSent={fetchPayments}
+                walletClient={walletClientForPeerPay} senderIdentity={identityKey} chain={environment.chain} adminOriginator={adminOriginator}
                 defaultRecipient={defaultRecipient}
                 identityClient={identityClient}
               />

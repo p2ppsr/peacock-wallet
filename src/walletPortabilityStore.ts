@@ -1,8 +1,10 @@
+import { reviewArchiveBalance, type ArchiveBalanceReview } from './archiveAvailableBalance';
+import { validateListOutputsArgs } from '@bsv/sdk/wallet/validationHelpers';
 import { captureIdbArchive, restoreIdbArchive } from './walletPortabilityIdb';
 import { deleteDB, openDB, type DBSchema } from 'idb';
 import { PrivateKey } from '@bsv/sdk';
 import { createSHA256 } from 'hash-wasm';
-import { StorageIdb, type BRC38WalletData } from '@bsv/wallet-toolbox-client';
+import { StorageIdb, sdk, type BRC38WalletData } from '@bsv/wallet-toolbox-client';
 import { mergeArchivePages } from './walletPortabilityMerge';
 import { localWalletDatabaseName } from './walletStorageLocal';
 import {
@@ -24,6 +26,7 @@ export interface ArchiveJob {
   fileName: string;
   fileBytes: number;
   summary?: ArchiveSummary;
+  balanceReview?: ArchiveBalanceReview;
   databaseName: string;
   storageIdentityKey: string;
   digest?: string;
@@ -236,6 +239,7 @@ export async function prepareArchiveImport(
   await restoreExact(document, row.databaseName, storageIdentityKey);
   return await updateArchiveJob(id, {
     state: 'ready',
+    balanceReview: reviewArchiveBalance(document),
     digest: await archiveDatasetDigest(document),
   });
 }
@@ -262,6 +266,7 @@ export async function resumeArchiveImport(
   await restoreExact(document, job.databaseName, job.storageIdentityKey);
   return await updateArchiveJob(id, {
     state: 'ready',
+    balanceReview: reviewArchiveBalance(document),
     digest: await archiveDatasetDigest(document),
   });
 }
@@ -276,6 +281,8 @@ export async function prepareArchiveActivation(
     throw new PortabilityError('busy');
   report('Verifying the restored data before preparing a working copy…');
   const document = await verifiedArchiveDocument(job);
+  const review = reviewArchiveBalance(document);
+  if (!review.consistent) throw new PortabilityError('balance');
   // Do not reuse an interrupted working copy; the immutable source remains intact.
   const key = PrivateKey.fromRandom().toHex();
   const name = localWalletDatabaseName(job.summary.chain, job.summary.identityKey, key);
@@ -288,6 +295,11 @@ export async function prepareArchiveActivation(
   const working = await openArchiveStorage(name, job.summary.chain);
   try {
     const user = await working.findUserByIdentityKey(job.summary.identityKey);
+    const live = await working.listOutputs(
+      { identityKey: job.summary.identityKey, userId: user.userId },
+      validateListOutputsArgs({ basket: sdk.specOpWalletBalance })
+    );
+    if (live.totalOutputs !== review.reconstructedSats) throw new PortabilityError('balance');
     await working.setActive({ identityKey: job.summary.identityKey, userId: user.userId }, key);
   } finally {
     await working.destroy();
@@ -319,6 +331,8 @@ export async function prepareArchiveMerge(
     throw new PortabilityError('identity');
   if (job.state === 'merging') {
     if (job.target !== target || !job.mergeDatabaseName) throw new PortabilityError('stale');
+    const previous = await captureArchive({ ...source, databaseName: job.mergeDatabaseName });
+    if (!reviewArchiveBalance(previous).consistent) throw new PortabilityError('balance');
     return job;
   }
   if (!['ready', 'restored', 'merged'].includes(job.state)) throw new PortabilityError('busy');
@@ -343,7 +357,8 @@ export async function prepareArchiveMerge(
   try {
     const result = await mergeArchivePages(stage, incoming, report);
     // Validate the entire merged closure before any live provider is touched.
-    await captureIdbArchive(stage, source.identityKey, report);
+    const merged = await captureIdbArchive(stage, source.identityKey, report);
+    if (!reviewArchiveBalance(merged).consistent) throw new PortabilityError('balance');
     return await updateArchiveJob(id, {
       state: 'merging',
       inserts: result.inserts,
