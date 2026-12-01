@@ -39,6 +39,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import useAsyncEffect from 'use-async-effect'
 import { ExchangeRateContext } from '../../../components/AmountDisplay/ExchangeRateContextProvider'
 import AmountDisplay from '../../../components/AmountDisplay'
+import { isSupportedFiatCurrency } from '../../../utils/currency'
 import type { WalletChain } from '../../../config'
 import { showSatoshiShopFundingModal, showSatoshiShopPendingTransactionsModal } from '../../Shop/shopModal'
 import {
@@ -92,7 +93,12 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, identi
   const [lastSent, setLastSent] = useState<{ identity: ResolvedIdentity; amount: number } | null>(null)
   const [savedRevision, setSavedRevision] = useState(0)
   const [checked, setChecked] = useState<{ id: string; message: string } | null>(null)
-  const { isFiatPreferred } = useContext(ExchangeRateContext)
+  const { settings } = useContext(WalletContext)
+  const { isFiatPreferred, satoshisPerUSD, fiatPerUSD } = useContext(ExchangeRateContext)
+  const preferredCurrency = String(settings.currency ?? '').toUpperCase()
+  const prefersFiat = preferredCurrency ? isSupportedFiatCurrency(preferredCurrency) : isFiatPreferred
+  const fiatRateReady = Number.isFinite(satoshisPerUSD) && satoshisPerUSD > 0 &&
+    (!preferredCurrency || preferredCurrency === 'USD' || Number.isFinite(fiatPerUSD[preferredCurrency]))
   const sendingRef = useRef(false)
   const lookupGeneration = useRef(0)
   const [searchLoading, setSearchLoading] = useState(false)
@@ -475,9 +481,12 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, identi
             </Box>
             <Box>
               <Typography variant="overline" color="text.secondary">Recipient gets</Typography>
-              {chain === 'ttn'
+              {chain === 'ttn' || (prefersFiat && !fiatRateReady)
                 ? <Typography variant="h6">{formatAmount(amount)}</Typography>
-                : <Box><AmountDisplay>{amount}</AmountDisplay>{isFiatPreferred && <Typography variant="caption" display="block">{formatAmount(amount)}</Typography>}</Box>}
+                : <Box>
+                    {prefersFiat && <span aria-label="Approximate fiat amount">≈ </span>}<AmountDisplay>{amount}</AmountDisplay>
+                    {prefersFiat && <Typography variant="caption" display="block">{formatAmount(amount)}</Typography>}
+                  </Box>}
             </Box>
             <Typography variant="body2" color="text.secondary">Network and wallet service fees can increase the debit.</Typography>
           </Stack>
