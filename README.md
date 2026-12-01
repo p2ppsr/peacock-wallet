@@ -22,6 +22,10 @@ Peacock is named for the handicap principle: a signal is credible when it is cos
 
 If you hit macOS build issues for Rollup, install `npm i -g @rollup/rollup-darwin-x64`.
 
+On first launch, macOS may ask permission to trust Peacock’s local certificate.
+You can open and use the wallet while you decide. Browser apps that connect to
+`https://localhost:2121` need to trust that certificate to reach the wallet.
+
 ## Project map
 - `src/` — React app (routes under `pages`, shared UI under `components`, theme in `components/Theme.tsx`, context in `WalletContext.tsx` and `UserContext.tsx`).
 - `src-tauri/` — Tauri host, TLS helper, updater, and native integrations.
