@@ -10,13 +10,13 @@ func attribute(_ node: AXUIElement, _ key: CFString) -> CFTypeRef? {
     return value
 }
 
-func locate(_ app: AXUIElement, label: String, interactive: Bool) -> AXUIElement? {
+func locate(_ app: AXUIElement, label: String, roles: Set<String>? = nil) -> AXUIElement? {
     var pending = [app]
     var visited = Set<AXUIElement>()
     while let node = pending.popLast(), visited.count < 1800 {
         guard visited.insert(node).inserted else { continue }
         let role = attribute(node, kAXRoleAttribute as CFString) as? String
-        let allowed = !interactive || role == kAXButtonRole || role == "AXLink"
+        let allowed = roles.map { $0.contains(role ?? "") } ?? true
         let names = [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute]
         if allowed && names.contains(where: { attribute(node, $0 as CFString) as? String == label }) {
             return node
@@ -26,13 +26,59 @@ func locate(_ app: AXUIElement, label: String, interactive: Bool) -> AXUIElement
     return nil
 }
 
-func waitFor(_ app: AXUIElement, _ title: String, interactive: Bool) throws -> AXUIElement {
+func waitFor(_ app: AXUIElement, _ title: String, roles: Set<String>? = nil) throws -> AXUIElement {
     let deadline = Date().addingTimeInterval(24)
     repeat {
-        if let node = locate(app, label: title, interactive: interactive) { return node }
+        if let node = locate(app, label: title, roles: roles) { return node }
         Thread.sleep(forTimeInterval: 0.25)
     } while Date() < deadline
     throw WitnessError.timeout
+}
+
+func childElement(_ node: AXUIElement, _ key: CFString) throws -> AXUIElement {
+    guard let element = attribute(node, key), CFGetTypeID(element) == AXUIElementGetTypeID()
+    else { throw WitnessError.unavailable }
+    return element as! AXUIElement
+}
+
+func press(_ element: AXUIElement) throws {
+    guard AXUIElementPerformAction(element, kAXPressAction as CFString) == .success
+    else { throw WitnessError.press }
+}
+
+func menuAction(_ app: AXUIElement, tray: Bool, quit: Bool = false) throws {
+    // Both menu bars belong to the specific wallet PID. No system process receives actions.
+    let bar = try childElement(app, (tray ? kAXExtrasMenuBarAttribute : kAXMenuBarAttribute) as CFString)
+    let items = (attribute(bar, kAXChildrenAttribute as CFString) as? [AXUIElement] ?? []).filter {
+        attribute($0, kAXRoleAttribute as CFString) as? String == kAXMenuBarItemRole
+    }
+    let menu: AXUIElement
+    if tray {
+        guard items.count == 1 else { throw WitnessError.unavailable }
+        menu = items[0]
+    } else {
+        guard let walletMenu = items.first(where: {
+            attribute($0, kAXTitleAttribute as CFString) as? String == "Peacock Wallet"
+        }) else { throw WitnessError.unavailable }
+        menu = walletMenu
+    }
+    try press(menu)
+    try press(try waitFor(menu, tray ? "Quit" : (quit ? "Quit Peacock Wallet" : "Connect browser apps securely…"), roles: ["AXMenuItem"]))
+}
+
+func walletConfirmation(_ app: AXUIElement, proceed: Bool) throws {
+    _ = try waitFor(app, "Connect browser apps securely")
+    _ = try waitFor(app, "Some browser apps use HTTPS to reach this wallet on your Mac. Continue to let macOS ask an administrator to trust the wallet’s local certificate.")
+    let later = try waitFor(app, "Not now", roles: ["AXButton"])
+    let confirm = try waitFor(app, "Continue", roles: ["AXButton"])
+    try press(proceed ? confirm : later)
+    if !proceed {
+        let deadline = Date().addingTimeInterval(10)
+        while locate(app, label: "Not now", roles: ["AXButton"]) != nil {
+            guard Date() < deadline else { throw WitnessError.timeout }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+    }
 }
 
 // On a clean hosted login, retain only the IDs of visible system authorization windows.
@@ -58,15 +104,30 @@ do {
         guard running.terminate() else { throw WitnessError.unavailable }
         exit(0)
     }
-    guard CommandLine.arguments[1] == "navigate" else { throw WitnessError.unavailable }
     guard AXIsProcessTrusted() else { exit(77) }
     let app = AXUIElementCreateApplication(pid)
-    running.activate()
+    switch CommandLine.arguments[1] {
+    case "connect", "tray-quit", "app-quit":
+        if CommandLine.arguments[1] == "connect" { running.activate() }
+        try menuAction(app, tray: CommandLine.arguments[1] == "tray-quit", quit: CommandLine.arguments[1] == "app-quit")
+        exit(0)
+    case "confirm", "not-now":
+        try walletConfirmation(app, proceed: CommandLine.arguments[1] == "confirm")
+        exit(0)
+    case "quit-guidance":
+        _ = try waitFor(app, "Quitting Peacock Wallet")
+        _ = try waitFor(app, "Finish or cancel the macOS authorization. The wallet will quit when you’re done.")
+        exit(0)
+    case "navigate":
+        running.activate()
+    default:
+        throw WitnessError.unavailable
+    }
     for (label, next) in [("Restore wallet data file", "Restore portable wallet data"),
                          ("Back to sign in", "Restore wallet data file")] {
-        let control = try waitFor(app, label, interactive: true)
-        guard AXUIElementPerformAction(control, kAXPressAction as CFString) == .success else { throw WitnessError.press }
-        _ = try waitFor(app, next, interactive: false)
+        let control = try waitFor(app, label, roles: ["AXButton", "AXLink"])
+        try press(control)
+        _ = try waitFor(app, next)
     }
 } catch {
     exit(1)

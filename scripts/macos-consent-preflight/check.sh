@@ -61,47 +61,53 @@ quit_app() {
   if kill -0 "$pid" 2>/dev/null; then echo 'Ordinary Quit did not exit'; return 1; fi
   pid=''
 }
-"$RUNNER_TEMP/prompt" > "$RUNNER_TEMP/before.json"
+baseline=$("$controls" consent-windows)
 open_app first
-firstpid=$pid
 python3 "$root/bridge.py"
 test "$("$RUNNER_TEMP/visible" "$pid")" = visible
-if pgrep -P "$pid" -x security >/dev/null; then echo 'Unexpected helper process'; exit 1; fi
-log="$RUNNER_TEMP/first.stderr"
-grep -F 'Requesting macOS authorization for local HTTPS certificate trust.' "$log" >/dev/null
-if grep -F 'macOS did not enable system trust for local HTTPS:' "$log" >/dev/null; then
-  state=declined_by_os
-elif grep -F 'macOS authorized the local HTTPS certificate.' "$log" >/dev/null; then
-  state=authorized_by_os
-else
-  state=pending
-fi
-for _ in {1..20}; do
-  "$RUNNER_TEMP/prompt" > "$RUNNER_TEMP/during.json"
-  ! cmp -s "$RUNNER_TEMP/before.json" "$RUNNER_TEMP/during.json" && break
-  sleep 0.15
+"$controls" navigate "$pid"
+if grep -F 'Requesting macOS authorization for local HTTPS' "$RUNNER_TEMP/first.stderr" >/dev/null; then exit 1; fi
+test "$("$controls" consent-windows)" = "$baseline"
+quit_app
+echo 'Clean first launch, visible wallet, restore navigation, both bridge transports and ordinary Quit passed.'
+open_app second
+python3 "$root/bridge.py"
+log="$RUNNER_TEMP/second.stderr"
+echo 'Opening the wallet-owned menu and choosing Not now.'
+"$controls" connect "$pid"
+"$controls" not-now "$pid"
+sleep 0.5
+if grep -F 'Requesting macOS authorization for local HTTPS' "$log" >/dev/null; then exit 1; fi
+test "$("$controls" consent-windows)" = "$baseline"
+echo 'Not now left the wallet open without a system trust request.'
+"$controls" connect "$pid"
+"$controls" confirm "$pid"
+for _ in {1..80}; do
+  active=$("$controls" consent-windows)
+  if [[ "$active" != "$baseline" ]] && grep -F 'Requesting macOS authorization for local HTTPS' "$log" >/dev/null; then break; fi
+  sleep 0.2
 done
-echo "First launch visible with native certificate authorization $state."
-test "$state" != authorized_by_os
-# The same public leaf must be findable in login/Certificates for manual recovery.
+if [[ "$active" = "$baseline" ]]; then echo 'No original system permission window was observable'; exit 1; fi
+grep -F 'Requesting macOS authorization for local HTTPS' "$log" >/dev/null
+if grep -Eq 'macOS authorized the local HTTPS|macOS did not enable system trust' "$log"; then echo 'No pending decision was available'; exit 1; fi
+"$RUNNER_TEMP/prompt" > "$RUNNER_TEMP/active.json"
+echo 'Observed real outstanding authorization after Continue.'
 pem="$support/certificates/metanet-localhost.pem"
 fingerprint=$(openssl x509 -in "$pem" -outform DER | shasum -a 256 | awk '{print toupper($1)}')
-security find-certificate -a -Z -c 'User Wallet Localhost' "$HOME/Library/Keychains/login.keychain-db"   | awk '/SHA-256 hash:/ {print toupper($NF)}' | grep -Fx "$fingerprint" >/dev/null
-echo 'The public certificate in login Keychain matches the leaf served over HTTPS.'
-quit_app
-echo 'Ordinary Quit terminated the exact wallet PID.'
-set +e
-python3 "$root/observe.py" "$RUNNER_TEMP/prompt" "$RUNNER_TEMP/before.json" "$RUNNER_TEMP/during.json" "$state"
-prompt_status=$?
-set -e
-open_app second
-test "$pid" != "$firstpid"
-python3 "$root/bridge.py"
+security find-certificate -a -Z -c 'User Wallet Localhost' "$HOME/Library/Keychains/login.keychain-db" | awk '/SHA-256 hash:/ {print toupper($NF)}' | grep -Fx "$fingerprint" >/dev/null
+echo 'The exact served certificate is present in login Keychain.'
+echo "Requesting $QUIT_ROUTE on the wallet PID."
+"$controls" "$QUIT_ROUTE" "$pid"
+"$controls" quit-guidance "$pid"
+kill -0 "$pid"
 test "$("$RUNNER_TEMP/visible" "$pid")" = visible
-sleep 1
-if grep -F 'Requesting macOS authorization for local HTTPS certificate trust.' "$RUNNER_TEMP/second.stderr" >/dev/null; then
-  echo 'The existing certificate prompted again after reopen'; exit 1
-fi
-quit_app
-test "$prompt_status" = 0
-echo "Source $SOURCE_SHA on $CPU: first-launch wallet visible and responsive with authorization $state; exact manual-recovery leaf in login Keychain; ordinary Quit and reopen passed." | tee -a "$GITHUB_STEP_SUMMARY"
+grep -F 'Waiting for the macOS certificate decision before quitting.' "$log" >/dev/null
+"$RUNNER_TEMP/prompt" > "$RUNNER_TEMP/queued.json"
+python3 - "$RUNNER_TEMP/active.json" "$RUNNER_TEMP/queued.json" <<'WITNESS'
+import json,sys
+def dialogs(path):
+    return {(r['pid'],r['id']) for r in json.load(open(path)) if r['width']>=220 and r['height']>=80 and r['alpha']>0}
+if not dialogs(sys.argv[1]).intersection(dialogs(sys.argv[2])):
+    raise SystemExit("The original native authorization dialog was not still visible.")
+WITNESS
+echo "Verified $SOURCE_SHA $CPU: fresh launch and ordinary quit; explicit Continue created native consent; $QUIT_ROUTE while pending kept the wallet visible, displayed the instruction and preserved the original dialog. No system dialog received input." | tee -a "$GITHUB_STEP_SUMMARY"
