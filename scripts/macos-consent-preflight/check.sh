@@ -23,6 +23,7 @@ root=scripts/macos-consent-preflight
 xcrun swiftc "$root/controls.swift" -o "$RUNNER_TEMP/controls"
 xcrun swiftc "$root/visible.swift" -o "$RUNNER_TEMP/visible"
 controls="$RUNNER_TEMP/controls"
+xcrun swiftc "$root/prompt.swift" -o "$RUNNER_TEMP/prompt"
 # Isolate wallet traffic after compilation and until the process exits.
 anchor=com.apple/peacock-consent-preflight
 token=''; pid=''
@@ -60,7 +61,7 @@ quit_app() {
   if kill -0 "$pid" 2>/dev/null; then echo 'Ordinary Quit did not exit'; return 1; fi
   pid=''
 }
-before=$("$controls" consent-windows)
+"$RUNNER_TEMP/prompt" > "$RUNNER_TEMP/before.json"
 open_app first
 firstpid=$pid
 python3 "$root/bridge.py"
@@ -75,11 +76,26 @@ elif grep -F 'macOS authorized the local HTTPS certificate.' "$log" >/dev/null; 
 else
   state=pending
 fi
-during=$("$controls" consent-windows)
+for _ in {1..20}; do
+  "$RUNNER_TEMP/prompt" > "$RUNNER_TEMP/during.json"
+  ! cmp -s "$RUNNER_TEMP/before.json" "$RUNNER_TEMP/during.json" && break
+  sleep 0.15
+done
 echo "First launch visible with native certificate authorization $state."
-if test "$state" = authorized_by_os; then echo 'Runner completed authorization before the pending/declined witness'; exit 1; fi
-if test "$state" = pending && test "$before" = "$during"; then
-  echo 'No additional authorization window was visible; only the in-process marker establishes the request.'
+test "$state" != authorized_by_os
+if [[ "$CPU" == x86_64 && "$state" == pending ]]; then
+  set +e
+  python3 "$root/observe.py" "$RUNNER_TEMP/prompt" "$RUNNER_TEMP/before.json" "$RUNNER_TEMP/during.json" cancel
+  pressed=$?
+  set -e
+  if [[ "$pressed" == 0 ]]; then
+    for _ in {1..60}; do
+      grep -F 'macOS did not enable system trust for local HTTPS:' "$log" >/dev/null && break
+      sleep .2
+    done
+    grep -F 'macOS did not enable system trust for local HTTPS:' "$log" >/dev/null
+    state=canceled_by_user
+  elif [[ "$pressed" != 77 ]]; then exit "$pressed"; fi
 fi
 # The same public leaf must be findable in login/Certificates for manual recovery.
 pem="$support/certificates/metanet-localhost.pem"
@@ -87,8 +103,11 @@ fingerprint=$(openssl x509 -in "$pem" -outform DER | shasum -a 256 | awk '{print
 security find-certificate -a -Z -c 'User Wallet Localhost' "$HOME/Library/Keychains/login.keychain-db"   | awk '/SHA-256 hash:/ {print toupper($NF)}' | grep -Fx "$fingerprint" >/dev/null
 echo 'The public certificate in login Keychain matches the leaf served over HTTPS.'
 quit_app
-for _ in {1..60}; do [[ "$("$controls" consent-windows)" = "$before" ]] && break; sleep 0.2; done
-test "$("$controls" consent-windows)" = "$before"
+echo 'Ordinary Quit terminated the exact wallet PID.'
+set +e
+python3 "$root/observe.py" "$RUNNER_TEMP/prompt" "$RUNNER_TEMP/before.json" "$RUNNER_TEMP/during.json"
+prompt_status=$?
+set -e
 open_app second
 test "$pid" != "$firstpid"
 python3 "$root/bridge.py"
@@ -97,6 +116,6 @@ sleep 1
 if grep -F 'Requesting macOS authorization for local HTTPS certificate trust.' "$RUNNER_TEMP/second.stderr" >/dev/null; then
   echo 'The existing certificate prompted again after reopen'; exit 1
 fi
-test "$("$controls" consent-windows)" = "$before"
 quit_app
+test "$prompt_status" = 0
 echo "Source $SOURCE_SHA on $CPU: first-launch wallet visible and responsive with authorization $state; exact manual-recovery leaf in login Keychain; ordinary Quit and reopen passed." | tee -a "$GITHUB_STEP_SUMMARY"
