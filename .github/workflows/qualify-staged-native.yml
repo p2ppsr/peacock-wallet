@@ -15,6 +15,11 @@ on:
         default: system
         type: choice
         options: [system, app-menu, tray]
+      operator_handoff:
+        description: Return one encrypted exact Mac installer for internal delivery after this check passes
+        required: false
+        type: boolean
+        default: false
       artifact_id: {description: Reviewed encrypted artifact ID, required: true, type: string}
       archive_digest: {description: Reviewed outer SHA-256, required: true, type: string}
 permissions:
@@ -47,6 +52,10 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
+          if [[ "${{ inputs.operator_handoff }}" == true && "$ROLE" != macos-* ]]; then
+            echo "::error::Operator handoff requires a Mac installer."
+            exit 1
+          fi
           [[ "$RELEASE_SOURCE" =~ ^[0-9a-f]{40}$ && "$STAGE_RUN" =~ ^[1-9][0-9]*$ && "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$ARCHIVE_DIGEST" =~ ^[0-9a-f]{64}$ ]]
           [[ "$(python3 -B scripts/release/candidate.py source "$STAGE_RUN")" == "$RELEASE_SOURCE" ]]
           cd "$RUNNER_TEMP"
@@ -77,12 +86,29 @@ jobs:
         run: python3 -B scripts/release/linux-qa-trust.py verify
       - name: Prepare exact installer
         env:
+          MAC_HANDOFF_REQUESTED: ${{ inputs.operator_handoff }}
+          CANDIDATE_RECIPIENT: ${{ inputs.operator_handoff && vars.RELEASE_CANDIDATE_AGE_RECIPIENT || '' }}
           EXPECTED_APPLE_TEAM: ${{ startsWith(inputs.role, 'macos-') && secrets.APPLE_TEAM_ID || '' }}
         shell: bash
         run: |
           set -euo pipefail
           umask 077
           python3 -B scripts/release/native-qa.py prepare
+      - name: Retain only the sealed operator handoff
+        id: sealed
+        if: inputs.operator_handoff
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The tested app runs as the runner user. Keep its handoff out of writable profile space.
+          directory="$(sudo mktemp -d /private/var/tmp/peacock-qa.XXXXXXXX)"
+          echo "directory=$directory" >> "$GITHUB_OUTPUT"
+          sudo install -m 0444 "$RUNNER_TEMP/qa-native/operator.age" "$directory/operator.age"
+          sudo chmod 0555 "$directory"
+          rm "$RUNNER_TEMP/qa-native/operator.age"
+          digest="$(/usr/bin/shasum -a 256 "$directory/operator.age" | cut -d' ' -f1)"
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - name: Exercise installed customer journey
         shell: bash
         run: |
@@ -97,6 +123,35 @@ jobs:
         env:
           MAC_QA_QUIT_ROUTE: ${{ inputs.mac_quit_route || 'system' }}
         run: python3 -B scripts/release/native-qa.py explicit-https
+      - name: Verify the retained encrypted handoff
+        if: success() && inputs.operator_handoff
+        env:
+          HANDOFF_DIRECTORY: ${{ steps.sealed.outputs.directory }}
+          EXPECTED_DIGEST: ${{ steps.sealed.outputs.digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          [[ -f "$HANDOFF_DIRECTORY/operator.age" && ! -L "$HANDOFF_DIRECTORY/operator.age" ]]
+          [[ "$(/usr/bin/shasum -a 256 "$HANDOFF_DIRECTORY/operator.age" | cut -d' ' -f1)" == "$EXPECTED_DIGEST" ]]
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: success() && inputs.operator_handoff
+        with:
+          name: peacock-operator-${{ inputs.role }}-${{ github.run_attempt }}
+          path: ${{ steps.sealed.outputs.directory }}/operator.age
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+      - name: Remove retained ciphertext
+        if: always() && steps.sealed.outputs.directory != ''
+        env:
+          HANDOFF_DIRECTORY: ${{ steps.sealed.outputs.directory }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$HANDOFF_DIRECTORY" =~ ^/private/var/tmp/peacock-qa[.][a-zA-Z0-9]+$ ]]
+          sudo rm -f "$HANDOFF_DIRECTORY/operator.age"
+          sudo rmdir "$HANDOFF_DIRECTORY"
       - name: Remove ephemeral candidate and profile
         if: always()
         shell: bash

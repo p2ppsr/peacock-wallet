@@ -13,9 +13,11 @@ import socket
 import ssl
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
+import zipfile
 
 ROLES = {"macos-arm64": ("Darwin", "arm64"), "macos-x64": ("Darwin", "x86_64"),
          "linux-x86_64": ("Linux", "x86_64")}
@@ -93,6 +95,37 @@ def inspect_app(app, version, architecture, signing_requirement):
     return binary
 
 
+def seal_mac_handoff(root, installer, version, state):
+    role = state["role"]
+    require(role in ("macos-arm64", "macos-x64")
+            and installer == root / "candidate" / f"user-wallet-{role}.dmg"
+            and installer.is_file() and not installer.is_symlink(), "Expected one verified Mac installer")
+    recipient = os.environ["CANDIDATE_RECIPIENT"]
+    require(re.fullmatch(r"age1[0-9a-z]{58}", recipient), "Operator recipient unavailable")
+    provenance = {
+        "schema": 1, "repository": os.environ["GITHUB_REPOSITORY"], "product": IDENTIFIER,
+        "version": version, "source": state["source"], "role": role,
+        "stage": {"run": os.environ["STAGE_RUN"], "artifact": os.environ["ARTIFACT_ID"],
+                  "archiveSha256": os.environ["ARCHIVE_DIGEST"]},
+        "qa": {"run": os.environ["GITHUB_RUN_ID"], "attempt": os.environ["GITHUB_RUN_ATTEMPT"],
+               "verifier": os.environ["GITHUB_SHA"]},
+        "installer": {"name": installer.name, "sha256": state["sha256"]},
+    }
+    with tempfile.TemporaryDirectory(dir=root) as temp:
+        archive = Path(temp) / "handoff.zip"
+        with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_STORED) as package:
+            digest = hashlib.sha256()
+            with installer.open("rb") as source, package.open(installer.name, "w") as dest:
+                for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                    dest.write(chunk)
+                    digest.update(chunk)
+            require(digest.hexdigest() == state["sha256"], "Installer changed after verification")
+            package.writestr("provenance.json", json.dumps(provenance))
+        ciphertext = Path(temp) / "operator.age"
+        quiet(["age", "--encrypt", "--recipient", recipient, "--output", ciphertext, archive])
+        ciphertext.rename(root / "operator.age")
+
+
 def prepare(root, role):
     candidate = root / "candidate"
     config = json.loads((root / "config/src-tauri/tauri.conf.json").read_text())
@@ -126,6 +159,9 @@ def prepare(root, role):
     # Only the launchable installation and its nonsecret identity survive the credential-bearing steps.
     state = dict(executable=str(executable.relative_to(installed)), sha256=read_hash(installer),
                  source=os.environ["RELEASE_SOURCE"], role=role)
+    if os.environ.get("MAC_HANDOFF_REQUESTED") == "true":
+        with phase("Encrypt exact verified Mac installer for its operator"):
+            seal_mac_handoff(root, installer, config["version"], state)
     (root / "verified.json").write_text(json.dumps(state))
     shutil.rmtree(candidate)
     shutil.rmtree(root / "config")
