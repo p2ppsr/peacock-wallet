@@ -15,12 +15,15 @@ jobs:
           - cpu: arm64
             runner: macos-15
             quit: tray-quit
+          - cpu: x86_64
+            runner: macos-15-intel
+            quit: app-quit
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
       CPU: ${{ matrix.cpu }}
       QUIT_ROUTE: ${{ matrix.quit }}
-      SOURCE_SHA: '378d385488240d2497ee3c78f3dcf9ef02e9c1d4'
+      SOURCE_SHA: 'f0f91061c6a1dd6cb34636965cebf229eaf3380a'
     steps:
       - uses: actions/checkout@v4
         with:
