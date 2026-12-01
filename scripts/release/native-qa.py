@@ -196,7 +196,8 @@ def ordinary_mac_quit(helper, process, decision, env):
 
 
 def explicit_mac_request(helper, process, decision, env, route):
-    require(route in ("system", "tray"), "Unknown Mac quit route")
+    operations = {"system": "quit", "tray": "tray-quit", "app-menu": "app-quit"}
+    require(route in operations, "Unknown Mac quit route")
     require_quiet_mac(helper, decision, env)
     wallet_control(helper, "connect", process, env)
     wallet_control(helper, "not-now", process, env)
@@ -212,7 +213,7 @@ def explicit_mac_request(helper, process, decision, env, route):
             break
         require(time.monotonic() < deadline, "Explicit user authorization was not observed")
         time.sleep(0.25)
-    wallet_control(helper, "quit" if route == "system" else "tray-quit", process, env)
+    wallet_control(helper, operations[route], process, env)
     wallet_control(helper, "quit-guidance", process, env)
     require(decision.quit_deferred.wait(timeout=2) and process.poll() is None and not decision.completed.is_set(),
             "Wallet did not defer quit")

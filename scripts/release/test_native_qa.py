@@ -83,8 +83,8 @@ class NativeQA(unittest.TestCase):
                 patch.object(native, "wallet_control"), self.assertRaises(native.CheckFailure):
             native.ordinary_mac_quit(None, process, decision, {})
 
-    def test_explicit_user_action_and_both_deferred_quit_routes(self):
-        for route, expected in (("system", "quit"), ("tray", "tray-quit")):
+    def test_explicit_user_action_and_deferred_quit_routes(self):
+        for route, expected in (("system", "quit"), ("app-menu", "app-quit"), ("tray", "tray-quit")):
             with self.subTest(route):
                 decision = native.TrustDecision()
                 process = Mock()
@@ -94,7 +94,7 @@ class NativeQA(unittest.TestCase):
                     calls.append(action)
                     if action == "confirm":
                         decision.requested.set()
-                    if action in ("quit", "tray-quit"):
+                    if action in ("quit", "app-quit", "tray-quit"):
                         decision.quit_deferred.set()
                 with patch.object(native, "consent_windows", side_effect=[set(), set(), {b"19"}, {b"19"}]), \
                         patch.object(native, "wallet_control", side_effect=control):
@@ -111,7 +111,7 @@ class NativeQA(unittest.TestCase):
                 def control(_helper, action, _process, _env):
                     if action == "confirm":
                         decision.requested.set()
-                    if action in ("quit", "tray-quit"):
+                    if action in ("quit", "app-quit", "tray-quit"):
                         decision.quit_deferred.set()
                     if action == "quit-guidance" and completed:
                         decision.completed.set()

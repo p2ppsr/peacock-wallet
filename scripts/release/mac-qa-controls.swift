@@ -46,7 +46,8 @@ func press(_ element: AXUIElement) throws {
     else { throw WitnessError.press }
 }
 
-func menuAction(_ app: AXUIElement, tray: Bool) throws {
+func menuAction(_ app: AXUIElement, action: String) throws {
+    let tray = action == "tray-quit"
     // Both menu bars belong to the specific wallet PID. No system process receives actions.
     let bar = try childElement(app, (tray ? kAXExtrasMenuBarAttribute : kAXMenuBarAttribute) as CFString)
     let items = (attribute(bar, kAXChildrenAttribute as CFString) as? [AXUIElement] ?? []).filter {
@@ -62,8 +63,15 @@ func menuAction(_ app: AXUIElement, tray: Bool) throws {
         }) else { throw WitnessError.unavailable }
         menu = walletMenu
     }
+    let label: String
+    switch action {
+    case "tray-quit": label = "Quit"
+    case "app-quit": label = "Quit Peacock Wallet"
+    case "connect": label = "Connect browser apps securely…"
+    default: throw WitnessError.unavailable
+    }
     try press(menu)
-    try press(try waitFor(menu, tray ? "Quit" : "Connect browser apps securely…", roles: ["AXMenuItem"]))
+    try press(try waitFor(menu, label, roles: ["AXMenuItem"]))
 }
 
 func walletConfirmation(_ app: AXUIElement, proceed: Bool) throws {
@@ -107,9 +115,9 @@ do {
     guard AXIsProcessTrusted() else { exit(77) }
     let app = AXUIElementCreateApplication(pid)
     switch CommandLine.arguments[1] {
-    case "connect", "tray-quit":
+    case "connect", "tray-quit", "app-quit":
         if CommandLine.arguments[1] == "connect" { running.activate() }
-        try menuAction(app, tray: CommandLine.arguments[1] == "tray-quit")
+        try menuAction(app, action: CommandLine.arguments[1])
         exit(0)
     case "confirm", "not-now":
         try walletConfirmation(app, proceed: CommandLine.arguments[1] == "confirm")

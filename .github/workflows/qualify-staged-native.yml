@@ -14,7 +14,7 @@ on:
         required: false
         default: system
         type: choice
-        options: [system, tray]
+        options: [system, app-menu, tray]
       artifact_id: {description: Reviewed encrypted artifact ID, required: true, type: string}
       archive_digest: {description: Reviewed outer SHA-256, required: true, type: string}
 permissions:
