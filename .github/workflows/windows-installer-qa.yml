@@ -1,0 +1,26 @@
+name: Verify installed Peacock Windows startup
+on:
+  pull_request:
+    paths:
+      - src-tauri/src/tls.rs
+      - scripts/release/check-windows-startup.mjs
+      - scripts/release/smoke-windows.ps1
+      - .github/actions/windows-installer-qa/action.yml
+      - .github/workflows/windows-installer-qa.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: windows-startup-review-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  unsigned-installers:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/windows-installer-qa
+        env:
+          PEACOCK_QA_REQUIRE_PENDING_TRUST: '1'

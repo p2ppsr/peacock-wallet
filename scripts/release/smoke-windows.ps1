@@ -53,30 +53,48 @@ if (!$installDirectory) {
 $application = Join-Path $installDirectory 'user-wallet.exe'
 if (!(Test-Path -LiteralPath $application -PathType Leaf)) { throw 'Registered wallet executable is missing.' }
 
-# Read the actual user's entry screen through Windows accessibility without entering credentials.
-Add-Type -AssemblyName UIAutomationClient
-Add-Type -AssemblyName UIAutomationTypes
-$recoveryControl = [System.Windows.Automation.PropertyCondition]::new(
-    [System.Windows.Automation.AutomationElement]::NameProperty,
-    'Restore wallet data file',
-    [System.Windows.Automation.PropertyConditionFlags]::IgnoreCase
-)
-$app = Start-Process -FilePath $application -PassThru
+# Enable a process-local observation port only on this clean hosted test machine.
+$listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+$listener.Start()
+$port = $listener.LocalEndpoint.Port
+$listener.Stop()
+$previousFlags = $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
 try {
-    $deadline = [DateTime]::UtcNow.AddSeconds(60)
-    $found = $null
-    do {
-        $app.Refresh()
-        if ($app.HasExited) { throw "Installed wallet exited with code $($app.ExitCode) before rendering login." }
-        if ($app.MainWindowHandle -ne [IntPtr]::Zero -and $app.MainWindowTitle -eq 'Peacock Wallet') {
-            $window = [System.Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
-            $found = $window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $recoveryControl)
-        }
-        if (!$found) { Start-Sleep -Milliseconds 500 }
-    } until ($found -or [DateTime]::UtcNow -ge $deadline)
-    if (!$found) { throw 'The installed wallet did not render the Restore wallet data file control on its first-run screen.' }
+    $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-address=127.0.0.1 --remote-debugging-port=$port"
+    $app = Start-Process -FilePath $application -WorkingDirectory $installDirectory -PassThru
 } finally {
+    $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $previousFlags
+}
+try {
+    node scripts/release/check-windows-startup.mjs $port
+    if ($LASTEXITCODE -ne 0) { throw 'Installed wallet first-run interaction failed.' }
+    $trustChildren = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='certutil.exe'" |
+        Where-Object { $_.CommandLine -match '(?i)-user\s+-addstore\s+-f\s+Root(?:\s|$)' })
+    $promptPending = @($trustChildren | Where-Object {
+        (Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue).MainWindowTitle -eq 'Security Warning'
+    }).Count -gt 0
+    Write-Output "Peacock Windows localhost certificate consent pending after navigation: $promptPending"
+    if ($env:PEACOCK_QA_REQUIRE_PENDING_TRUST -eq '1' -and !$promptPending) {
+        throw 'This first-run fixture requires a still-unanswered Windows certificate prompt.'
+    }
+    $app.Refresh()
+    if ($app.HasExited -or $app.MainWindowHandle -eq [IntPtr]::Zero -or $app.MainWindowTitle -ne 'Peacock Wallet') {
+        throw 'The independently observed wallet process did not retain its visible Peacock Wallet window.'
+    }
+} finally {
+    # Keep a handle to each exact current-user trust child. The wallet must retire them itself.
+    $trustProcesses = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='certutil.exe'" |
+        Where-Object { $_.CommandLine -match '(?i)-user\s+-addstore\s+-f\s+Root(?:\s|$)' } |
+        ForEach-Object {
+            $child = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue
+            if ($child) { $null = $child.Handle; $child }
+        })
     if (!$app.HasExited) { Stop-Process -Id $app.Id -Force; $null = $app.WaitForExit(10000) }
+    foreach ($child in $trustProcesses) {
+        if (!$child.WaitForExit(5000)) { throw 'The wallet left its certificate-consent helper running after exit.' }
+    }
+    Write-Output "Verified wallet-owned certificate helpers exited with the installer test wallet: $($trustProcesses.Count)"
+
 }
 
 if ($isMsi) { Invoke-Installer 'msiexec.exe' "/x `"$installerPath`" /qn /norestart" }
@@ -87,6 +105,6 @@ do {
     if (!$removed) { Start-Sleep -Milliseconds 500 }
 } until ($removed -or [DateTime]::UtcNow -ge $deadline)
 if (!$removed) { throw 'Uninstall left the application executable or product registration behind.' }
-$result = "Peacock Wallet $Version ($SigningState). $(Split-Path -Leaf $installerPath) SHA-256 $ExpectedSha256. Installed, launched the Restore wallet data file screen, and uninstalled on $env:ImageOS $env:ImageVersion."
+$result = "Peacock Wallet $Version ($SigningState). $(Split-Path -Leaf $installerPath) SHA-256 $ExpectedSha256. Installed, opened recovery, returned to sign in, and uninstalled on $env:ImageOS $env:ImageVersion."
 Write-Output $result
 [IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY, $result + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))

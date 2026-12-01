@@ -1,11 +1,16 @@
 use std::{
-    env, fs,
+    fs,
     io::BufReader,
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
     path::{Path, PathBuf},
-    process::Command,
     sync::Arc,
 };
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::{env, process::Command};
+
+#[cfg(target_os = "windows")]
+mod windows_trust;
 
 use rcgen::{Certificate, CertificateParams, DistinguishedName, DnType, IsCa, KeyPair, SanType};
 use rustls::{Certificate as RustlsCertificate, PrivateKey, ServerConfig};
@@ -13,6 +18,7 @@ use tauri::{AppHandle, Manager};
 
 const CERT_LABEL: &str = "User Wallet Localhost";
 // Legacy labels we previously used; keep them so we don't keep re-adding the cert on macOS
+#[cfg(target_os = "macos")]
 const CERT_LABEL_ALIASES: &[&str] = &["Metanet Desktop Localhost", "Metanet Localhost"];
 const CERT_FILE: &str = "metanet-localhost.pem";
 const KEY_FILE: &str = "metanet-localhost-key.pem";
@@ -50,9 +56,8 @@ pub fn ensure_localhost_tls(app: &AppHandle) -> Result<LocalhostTls, String> {
         newly_created = true;
     }
 
-    trust_certificate(&paths, newly_created)?;
-
     let server_config = load_rustls_config(&paths)?;
+    trust_certificate(&paths, newly_created)?;
 
     Ok(LocalhostTls { server_config })
 }
@@ -137,20 +142,23 @@ fn load_rustls_config(paths: &CertPaths) -> Result<Arc<ServerConfig>, String> {
     Ok(Arc::new(config))
 }
 
-fn trust_certificate(paths: &CertPaths, newly_created: bool) -> Result<(), String> {
+fn trust_certificate(paths: &CertPaths, _newly_created: bool) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
-        trust_on_macos(&paths.cert_path, newly_created)?;
+        trust_on_macos(&paths.cert_path, _newly_created)?;
     }
 
     #[cfg(target_os = "windows")]
     {
-        trust_on_windows(&paths.cert_der_path, newly_created)?;
+        let cert_der = paths.cert_der_path.clone();
+        if let Err(error) = request_windows_trust(move || trust_on_windows(&cert_der)) {
+            eprintln!("could not start the Windows certificate trust request: {error}");
+        }
     }
 
     #[cfg(target_os = "linux")]
     {
-        trust_on_linux(&paths.cert_path, newly_created)?;
+        trust_on_linux(&paths.cert_path, _newly_created)?;
     }
 
     Ok(())
@@ -208,32 +216,23 @@ fn trust_on_macos(cert_path: &Path, newly_created: bool) -> Result<(), String> {
     }
 }
 
-#[cfg(target_os = "windows")]
-fn trust_on_windows(cert_der: &Path, _newly_created: bool) -> Result<(), String> {
-    // Use the current-user root store so trust installation does not require
-    // elevation. Retry on every start to repair installs where the old
-    // machine-store command failed and then never retried.
-    let status = Command::new("certutil")
-        .arg("-user")
-        .arg("-addstore")
-        .arg("-f")
-        .arg("Root")
-        .arg(cert_der)
-        .status();
+// Windows can wait indefinitely for the user to answer its certificate prompt.
+#[cfg(any(target_os = "windows", test))]
+fn request_windows_trust(request: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name("wallet-localhost-trust".into())
+        .spawn(request)
+        .map(drop)
+}
 
-    match status {
-        Ok(status) if status.success() => Ok(()),
-        Ok(status) => {
-            eprintln!(
-                "failed to add certificate to Windows store (code {}), continuing",
-                status
-            );
-            Ok(())
-        }
-        Err(e) => {
-            eprintln!("failed to execute certutil: {e}");
-            Ok(())
-        }
+#[cfg(target_os = "windows")]
+fn trust_on_windows(cert_der: &Path) {
+    // Use the current-user store and let Windows present its usual consent prompt.
+    // Retrying on startup also repairs installations that previously used the machine store.
+    match windows_trust::request(cert_der) {
+        Ok(0) => {}
+        Ok(status) => eprintln!("Windows certificate trust was not granted ({status})"),
+        Err(error) => eprintln!("could not request Windows localhost certificate trust: {error}"),
     }
 }
 
@@ -335,4 +334,38 @@ fn command_exists(command: &str) -> bool {
         .status()
         .map(|s| s.success())
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod windows_trust_tests {
+    use super::request_windows_trust;
+    use std::{sync::mpsc, thread, time::Duration};
+
+    #[test]
+    fn startup_returns_before_certificate_consent_is_answered() {
+        let (prompt_started, started) = mpsc::channel();
+        let (answer, wait_for_answer) = mpsc::channel();
+        let (startup_returned, returned) = mpsc::channel();
+        let (worker_finished, finished) = mpsc::channel();
+        let caller = thread::spawn(move || {
+            request_windows_trust(move || {
+                prompt_started.send(()).unwrap();
+                wait_for_answer.recv().unwrap();
+                worker_finished.send(()).unwrap();
+            })
+            .unwrap();
+            startup_returned.send(()).unwrap();
+        });
+        let timeout = Duration::from_secs(5);
+        started
+            .recv_timeout(timeout)
+            .expect("trust request started");
+        let before_consent = returned.recv_timeout(timeout);
+        answer.send(()).unwrap();
+        finished
+            .recv_timeout(timeout)
+            .expect("trust request finished");
+        caller.join().unwrap();
+        before_consent.expect("wallet startup must return while Windows waits for consent");
+    }
 }
