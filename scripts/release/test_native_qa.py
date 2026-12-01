@@ -69,6 +69,39 @@ class NativeQA(unittest.TestCase):
                     self.assertRaisesRegex(native.CheckFailure, f"^Mac wallet control not-now: {report}$"):
                 native.wallet_control("private-path", "not-now", Mock(pid=123), {})
 
+    def test_delayed_mac_registration_retries_before_any_ui_action_on_the_same_pid(self):
+        process = Mock(pid=123)
+        process.poll.return_value = None
+        pending = subprocess.CalledProcessError(23, ["private-path"])
+        with patch.object(native, "quiet", side_effect=[pending, None]) as probe, \
+                patch.object(native.time, "sleep") as sleep:
+            native.wallet_control("helper", "navigate", process, {})
+        self.assertEqual(probe.call_count, 2)
+        for observed in probe.call_args_list:
+            self.assertEqual(observed.args, (["helper", "navigate", "123"],))
+        sleep.assert_called_once()
+
+    def test_missing_registration_exit_and_navigation_failures_remain_distinct(self):
+        cases = [
+            ("navigate", 23, None, "wallet process did not register with macOS"),
+            ("navigate", 23, 1, "Wallet exited before macOS registered its process"),
+            ("navigate", 24, 1, "Wallet exited during recovery navigation"),
+            ("navigate", 24, None, "Restore wallet data file control missing"),
+            ("navigate", 3, None, "wallet control did not activate"),
+            ("navigate", 77, None, "Hosted accessibility permission unavailable"),
+            ("connect", 23, None, "wallet process did not register with macOS"),
+        ]
+        for operation, code, exit_status, report in cases:
+            with self.subTest(operation=operation, code=code, status=exit_status):
+                process = Mock(pid=123)
+                process.poll.return_value = exit_status
+                with patch.object(native, "quiet", side_effect=subprocess.CalledProcessError(code, ["private-path"])) as probe, \
+                        patch.object(native.time, "monotonic", side_effect=[10, 34]), \
+                        patch.object(native.time, "sleep") as sleep, self.assertRaisesRegex(native.CheckFailure, report):
+                    native.wallet_control("helper", operation, process, {})
+                probe.assert_called_once()
+                sleep.assert_not_called()
+
     def test_encrypted_handoff_contains_only_verified_dmg_and_bound_provenance(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

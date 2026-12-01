@@ -216,23 +216,38 @@ def require_quiet_mac(helper, decision, env):
 
 # The native helper emits only numeric phase codes. Never print application output or argv.
 CONTROL_FAILURES = {
+    3: "wallet control did not activate",
     10: "menu bar unavailable", 11: "wallet menu missing", 12: "wallet menu did not open",
     13: "menu item missing", 14: "menu item did not activate",
     15: "confirmation title missing", 16: "confirmation explanation missing",
     17: "Not now button missing", 18: "Continue button missing",
     19: "confirmation button did not activate", 20: "confirmation stayed open",
     21: "pending Quit title missing", 22: "pending Quit explanation missing",
+    23: "wallet process did not register with macOS",
+    24: "Restore wallet data file control missing", 25: "Restore portable wallet data page missing",
+    26: "Back to sign in control missing", 27: "sign-in page did not return",
 }
 
 
 def wallet_control(helper, operation, process, env):
-    try:
-        quiet([helper, operation, str(process.pid)], env=env)
-    except subprocess.CalledProcessError as error:
-        if error.returncode == 77:
-            raise CheckFailure("Hosted accessibility permission unavailable") from None
-        failure = CONTROL_FAILURES.get(error.returncode, "native control failed")
-        raise CheckFailure(f"Mac wallet control {operation}: {failure}") from None
+    deadline = time.monotonic() + 24
+    while True:
+        try:
+            quiet([helper, operation, str(process.pid)], env=env)
+            return
+        except subprocess.CalledProcessError as error:
+            # AppKit can register the exact child after Popen returns. This status is
+            # emitted before any UI action, so even the first Restore press runs once.
+            if operation == "navigate" and process.poll() is not None:
+                raise CheckFailure("Wallet exited before macOS registered its process" if error.returncode == 23
+                                   else "Wallet exited during recovery navigation") from None
+            if operation == "navigate" and error.returncode == 23 and time.monotonic() < deadline:
+                time.sleep(0.2)
+                continue
+            if error.returncode == 77:
+                raise CheckFailure("Hosted accessibility permission unavailable") from None
+            failure = CONTROL_FAILURES.get(error.returncode, "native control failed")
+            raise CheckFailure(f"Mac wallet control {operation}: {failure}") from None
 
 
 def ordinary_mac_quit(helper, process, decision, env):
