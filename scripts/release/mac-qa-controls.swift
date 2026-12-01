@@ -36,10 +36,11 @@ func locate(_ app: AXUIElement, label: String, roles: Set<String>? = nil) -> AXU
 }
 
 func waitFor(_ app: AXUIElement, _ title: String, roles: Set<String>? = nil,
-             failure: WitnessError = .timeout) throws -> AXUIElement {
+             alternateRoot: AXUIElement? = nil, failure: WitnessError = .timeout) throws -> AXUIElement {
     let deadline = Date().addingTimeInterval(24)
     repeat {
-        if let node = locate(app, label: title, roles: roles) { return node }
+        if let node = locate(app, label: title, roles: roles)
+            ?? alternateRoot.flatMap({ locate($0, label: title, roles: roles) }) { return node }
         Thread.sleep(forTimeInterval: 0.25)
     } while Date() < deadline
     throw failure
@@ -80,8 +81,21 @@ func menuAction(_ app: AXUIElement, action: String) throws {
     case "connect": label = "Connect browser apps securely…"
     default: throw WitnessError.unavailable
     }
-    try press(menu, failure: .menuOpen)
-    let item = try waitFor(menu, label, roles: ["AXMenuItem"], failure: .menuItem)
+    if tray {
+        var actions: CFArray?
+        guard AXUIElementCopyActionNames(menu, &actions) == .success,
+              let names = actions as? [String] else { throw WitnessError.menuOpen }
+        let open = names.contains(kAXShowMenuAction as String) ? kAXShowMenuAction : kAXPressAction
+        guard names.contains(open as String) else { throw WitnessError.menuOpen }
+        AXUIElementSetMessagingTimeout(menu, 0.6)
+        let result = AXUIElementPerformAction(menu, open as CFString)
+        // AppKit can enter menu tracking before the AX request receives a reply.
+        guard result == .success || result == .cannotComplete else { throw WitnessError.menuOpen }
+    } else {
+        try press(menu, failure: .menuOpen)
+    }
+    let item = try waitFor(menu, label, roles: ["AXMenuItem"], alternateRoot: tray ? app : nil,
+                           failure: .menuItem)
     try press(item, failure: .menuSelection)
 }
 
