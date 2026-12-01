@@ -8,7 +8,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 def load(name):
@@ -59,19 +59,73 @@ class NativeQA(unittest.TestCase):
         self.assertNotEqual(rejected.returncode, 0)
         self.assertNotIn(b"invalid requirement specification", rejected.stderr.lower())
 
-    def test_mac_issuer_and_consent_are_independent_of_a_visible_window(self):
+    def test_native_ui_failure_only_reports_the_control_and_public_phase(self):
+        for code, report in [(15, "confirmation title missing"), (17, "Not now button missing"),
+                             (1, "native control failed")]:
+            failure = subprocess.CalledProcessError(code, ["private-path"], stderr=b"private context")
+            with patch.object(native, "quiet", side_effect=failure), \
+                    self.assertRaisesRegex(native.CheckFailure, f"^Mac wallet control not-now: {report}$"):
+                native.wallet_control("private-path", "not-now", Mock(pid=123), {})
+
+    def test_mac_issuer_and_unsolicited_trust_are_rejected(self):
         self.assertIn('certificate leaf[subject.OU] = "A1B2C3D4E5"', native.apple_requirement("A1B2C3D4E5"))
         with self.assertRaises(ValueError):
             native.apple_requirement('A1B2C3D4E5" or true')
         phase = native.TrustDecision()
-        with patch.object(native, "consent_windows", return_value={b"271"}), self.assertRaises(ValueError):
-            native.quit_with_pending_consent(None, None, phase, {})
+        with patch.object(native, "consent_windows", return_value={b"271"}), self.assertRaises(native.CheckFailure):
+            native.require_quiet_mac(None, phase, {})
         phase.observe(io.BytesIO(b"Requesting macOS authorization for local HTTPS certificate trust.\n"))
-        self.assertTrue(phase.requested.is_set())
-        self.assertFalse(phase.completed.is_set())
-        phase.observe(io.BytesIO(b"macOS did not enable system trust for local HTTPS: cancelled\n"))
-        with patch.object(native, "consent_windows", return_value={b"271"}), self.assertRaises(ValueError):
-            native.quit_with_pending_consent(None, None, phase, {})
+        with patch.object(native, "consent_windows", return_value=set()), self.assertRaises(native.CheckFailure):
+            native.require_quiet_mac(None, phase, {})
+
+    def test_ordinary_mac_quit_checks_for_unsolicited_requests_before_and_after_exit(self):
+        decision = native.TrustDecision()
+        process = Mock()
+        process.wait.return_value = 0
+        with patch.object(native, "consent_windows", side_effect=[set(), set()]), \
+                patch.object(native, "wallet_control") as control:
+            native.ordinary_mac_quit(None, process, decision, {})
+            control.assert_called_once_with(None, "quit", process, {})
+            process.wait.assert_called_once_with(timeout=12)
+        with patch.object(native, "consent_windows", side_effect=[set(), {b"78"}]), \
+                patch.object(native, "wallet_control"), self.assertRaises(native.CheckFailure):
+            native.ordinary_mac_quit(None, process, decision, {})
+
+    def test_explicit_user_action_and_deferred_quit_routes(self):
+        for route, expected in (("system", "quit"), ("app-menu", "app-quit"), ("tray", "tray-quit")):
+            with self.subTest(route):
+                decision = native.TrustDecision()
+                process = Mock()
+                process.poll.return_value = None
+                calls = []
+                def control(_helper, action, _process, _env):
+                    calls.append(action)
+                    if action == "confirm":
+                        decision.requested.set()
+                    if action in ("quit", "app-quit", "tray-quit"):
+                        decision.quit_deferred.set()
+                with patch.object(native, "consent_windows", side_effect=[set(), set(), {b"19"}, {b"19"}]), \
+                        patch.object(native, "wallet_control", side_effect=control):
+                    native.explicit_mac_request(None, process, decision, {}, route)
+                self.assertEqual(calls, ["connect", "not-now", "connect", "confirm", expected, "quit-guidance"])
+                process.terminate.assert_not_called()
+
+    def test_completed_decision_and_platform_dialog_replacement_cannot_pass_as_pending(self):
+        for completed in (False, True):
+            with self.subTest(completed):
+                decision = native.TrustDecision()
+                process = Mock()
+                process.poll.return_value = None
+                def control(_helper, action, _process, _env):
+                    if action == "confirm":
+                        decision.requested.set()
+                    if action in ("quit", "app-quit", "tray-quit"):
+                        decision.quit_deferred.set()
+                    if action == "quit-guidance" and completed:
+                        decision.completed.set()
+                with patch.object(native, "consent_windows", side_effect=[set(), set(), {b"19"}, {b"20"}]), \
+                        patch.object(native, "wallet_control", side_effect=control), self.assertRaises(native.CheckFailure):
+                    native.explicit_mac_request(None, process, decision, {}, "system")
 
     def test_signed_checksum_binds_exact_product_filename_and_contents(self):
         with tempfile.TemporaryDirectory() as temp:
