@@ -32,16 +32,17 @@ import CheckIcon from '@mui/icons-material/Check'
 import { QRCodeSVG } from 'qrcode.react'
 import { PeerPayClient, IncomingPayment } from '@bsv/message-box-client'
 import type { IdentityClient, WalletInterface } from '@bsv/sdk'
+import { Wallet } from '@bsv/wallet-toolbox-client'
 import { WalletContext } from '../../../WalletContext'
 import { toast } from 'react-toastify'
 import { CurrencyConverter } from 'amountinator'
 import { useLocation, useNavigate } from 'react-router-dom'
-import useAsyncEffect from 'use-async-effect'
 import { ExchangeRateContext } from '../../../components/AmountDisplay/ExchangeRateContextProvider'
 import AmountDisplay from '../../../components/AmountDisplay'
 import { isSupportedFiatCurrency } from '../../../utils/currency'
 import type { WalletChain } from '../../../config'
 import { showSatoshiShopFundingModal, showSatoshiShopPendingTransactionsModal } from '../../Shop/shopModal'
+import { parsePaymentAmount } from './paymentAmount'
 import {
   assertPeerPayAcceptanceSucceeded,
   PEER_PAY_ACCEPTANCE_ERROR_MESSAGE
@@ -51,8 +52,10 @@ import {
   deliverSavedPayment,
   listSavedPayments,
   SavedPaymentError,
+  SavedPaymentNotSent,
   sendSavedPayment,
   type ActivePaymentWallet,
+  type PeerPaymentQuote,
   type SavedPayment
 } from './savedPayments'
 
@@ -78,16 +81,23 @@ type ResolvedIdentity = {
   badgeLabel?: string
   avatarURL?: string
 }
+type FeeReview = { quote: PeerPaymentQuote; phase: 'reviewing' | 'sending' | 'releasing' }
+const FEE_REVIEW_TIMEOUT_MS = 120_000
 
 function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, identityClient, walletClient, senderIdentity, chain, adminOriginator }: PaymentFormProps) {
   const [searchValue, setSearchValue] = useState(defaultRecipient ?? '')
   const [options, setOptions] = useState<ResolvedIdentity[]>([])
   const [amount, setAmount] = useState<number>(0)
   const [amountInput, setAmountInput] = useState('')
+  const [amountError, setAmountError] = useState('')
   const [selectedCurrency, setSelectedCurrency] = useState<'SATS' | 'USD' | 'GBP' | 'EUR' | 'BSV'>('SATS')
   const [sending, setSending] = useState(false)
+  const [feeReview, setFeeReview] = useState<FeeReview | null>(null)
+  const decideFeeReview = useRef<((allow: boolean) => void) | null>(null)
   const currencyConverter = useMemo(() => new CurrencyConverter(), [])
   const [converterReady, setConverterReady] = useState(false)
+  const [rateUnavailable, setRateUnavailable] = useState(false)
+  const pendingRates = useRef<Promise<boolean> | null>(null)
   const [resolvedIdentity, setResolvedIdentity] = useState<ResolvedIdentity | null>(defaultRecipient ? { identityKey: defaultRecipient } : null)
   const [sendError, setSendError] = useState<string | null>(null)
   const [lastSent, setLastSent] = useState<{ identity: ResolvedIdentity; amount: number } | null>(null)
@@ -117,47 +127,62 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, identi
     catch { return null }
   }, [senderIdentity, chain, savedRevision])
 
-  useAsyncEffect(async () => {
-    await currencyConverter.initialize()
-    setConverterReady(true)
-  }, [])
+  const wantsRate = selectedCurrency !== 'SATS' && selectedCurrency !== 'BSV'
+  useEffect(() => {
+    if (chain === 'ttn' || !wantsRate || converterReady) return undefined
+    let active = true
+    setRateUnavailable(false)
+    pendingRates.current ??= currencyConverter.initialize().then(() => true, () => false).finally(() => { pendingRates.current = null })
+    void pendingRates.current.then(ready => {
+      if (active) {
+        setConverterReady(ready)
+        setRateUnavailable(!ready)
+      }
+    })
+    return () => { active = false }
+  }, [chain, wantsRate, converterReady, currencyConverter])
 
   const shortKey = (value: string) => value.length > 16 ? `${value.slice(0, 8)}…${value.slice(-6)}` : value
-  const formatAmount = (value: number) => `${value.toLocaleString()} ${chain === 'ttn' ? 'test sats' : 'sats'}`
+  const formatAmount = (value: number) => `${value.toLocaleString()} ${chain === 'main' ? '' : 'test '}sat${value === 1 ? '' : 's'}`
 
   const convertToSats = useCallback((value: string, currency: string) => {
-    const raw = value.replace(/[^0-9.]/g, '')
-    const [whole = '', ...rest] = raw.split('.')
-    const normalized = rest.length > 0 ? `${whole}.${rest.join('')}` : whole
-    setAmountInput(normalized)
-    if (!normalized || normalized === '.') {
+    setAmountInput(value)
+    if (chain === 'ttn' && currency !== 'SATS') {
+      setAmount(0)
+      setAmountError('Enter a Terra Testnet payment in test sats.')
+      return
+    }
+    const parsed = parsePaymentAmount(value, currency)
+    setAmountError(parsed.error ?? '')
+    if (parsed.error || parsed.value === 0) {
       setAmount(0)
       return
     }
-    const numeric = Number(normalized)
-    if (Number.isNaN(numeric) || !converterReady) {
+    if (parsed.satoshis !== undefined) {
+      setAmount(parsed.satoshis)
+      return
+    }
+    if (!converterReady) {
       setAmount(0)
       return
     }
     try {
-      const sats = currencyConverter.convertCurrency(numeric, currency, 'SATS')
-      setAmount(Math.max(0, Math.floor(sats ?? 0)))
-      setSendError(null)
+      const sats = Math.floor(currencyConverter.convertCurrency(parsed.value, currency, 'SATS') ?? 0)
+      if (!Number.isSafeInteger(sats) || sats <= 0) {
+        setAmount(0)
+        setAmountError('This amount is less than one sat or exceeds the supported limit.')
+        return
+      }
+      setAmount(sats)
     } catch (error) {
       setAmount(0)
-      setSendError((error as Error)?.message ?? 'Unable to calculate amount')
+      setAmountError((error as Error)?.message ?? 'Unable to calculate amount')
     }
-  }, [converterReady, currencyConverter])
+  }, [chain, converterReady, currencyConverter])
 
   useEffect(() => {
     convertToSats(amountInput, selectedCurrency)
   }, [amountInput, selectedCurrency, convertToSats])
-
-  useEffect(() => {
-    if (converterReady) {
-      convertToSats(amountInput, selectedCurrency)
-    }
-  }, [converterReady, amountInput, selectedCurrency, convertToSats])
 
   const fetchIdentities = useCallback(async (query: string) => {
     const generation = ++lookupGeneration.current
@@ -252,10 +277,28 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, identi
   const canSend = !!walletClient && !!senderIdentity && peerPay !== null && hasRecipient &&
     isRecipientLikelyValid && amount > 0 && !sending && saved !== null && !alreadySaved
 
-  const { confirmOpen, setConfirmOpen, assertCurrent } = usePaymentReview({
+  const { confirmOpen, setConfirmOpen, beginReview, assertCurrent } = usePaymentReview({
     wallet: walletClient, client: peerPay, sender: senderIdentity, recipient: effectiveRecipient,
     chain, amount, route: 'identity', host: messageBoxHost
   }, setSendError)
+  const localQuoteWallet = walletClient instanceof Wallet
+  const reviewExactCost = (quote: PeerPaymentQuote) => new Promise<boolean>(resolve => {
+    const finish = (allow: boolean) => {
+      if (decideFeeReview.current !== finish) return
+      window.clearTimeout(timer)
+      decideFeeReview.current = null
+      setFeeReview({ quote, phase: allow ? 'sending' : 'releasing' })
+      resolve(allow)
+    }
+    const timer = window.setTimeout(() => {
+      finish(false)
+      setSendError('That payment review expired. Review the transfer again.')
+    }, FEE_REVIEW_TIMEOUT_MS)
+    decideFeeReview.current = finish
+    setFeeReview({ quote, phase: 'reviewing' })
+  })
+  useEffect(() => () => decideFeeReview.current?.(false), [])
+  useEffect(() => { if (!confirmOpen) decideFeeReview.current?.(false) }, [confirmOpen])
   const active = (verifyReview?: () => void): ActivePaymentWallet => {
     if (!walletClient) throw new SavedPaymentError('Open the sending wallet to continue.')
     return { ...scope, wallet: walletClient, assertCurrent: () => {
@@ -266,13 +309,15 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, identi
   const reportError = (error: unknown) => {
     setSendError(error instanceof SavedPaymentError ? error.message : 'We couldn’t verify this payment. Check your saved payments before sending again.')
   }
-  const performSend = async () => {
+  const performSend = async (verifyReview = assertCurrent) => {
     if (!canSend || !peerPay || !walletClient || sendingRef.current) return
     sendingRef.current = true
     try {
       setSending(true)
       setSendError(null)
-      await sendSavedPayment(active(assertCurrent), localStorage, effectiveRecipient, amount, crypto.randomUUID())
+      const reviewedWallet = active(verifyReview)
+      if (localQuoteWallet) reviewedWallet.reviewExactCost = reviewExactCost
+      await sendSavedPayment(reviewedWallet, localStorage, effectiveRecipient, amount, crypto.randomUUID())
       onSent?.()
       setLastSent({ identity: resolvedIdentity ?? { identityKey: effectiveRecipient }, amount })
       setAmountInput('')
@@ -280,13 +325,20 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, identi
       setSearchValue('')
       setResolvedIdentity(null)
     } catch (error) {
-      reportError(error)
+      if (error instanceof SavedPaymentNotSent) {
+        if (!error.cancelled) setSendError(error.message)
+      } else reportError(error)
     } finally {
       sendingRef.current = false
       setSending(false)
+      setFeeReview(null)
       setConfirmOpen(false)
       setSavedRevision(value => value + 1)
     }
+  }
+  const closeReview = () => {
+    if (decideFeeReview.current) decideFeeReview.current(false)
+    else if (!sending) setConfirmOpen(false)
   }
   const recover = async (payment: SavedPayment, deliver: boolean) => {
     if (sendingRef.current) return
@@ -429,7 +481,7 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, identi
             onChange={(e) => setSelectedCurrency(e.target.value as any)}
             fullWidth
           >
-            {['SATS', 'USD', 'GBP', 'EUR', 'BSV'].map((code) => (
+            {(chain === 'ttn' ? ['SATS'] : ['SATS', 'USD', 'GBP', 'EUR', 'BSV']).map((code) => (
               <MenuItem key={code} value={code}>{code}</MenuItem>
             ))}
           </TextField>
@@ -439,10 +491,12 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, identi
             label={`Amount (${selectedCurrency})`}
             variant="outlined"
             value={amountInput}
-            onChange={(e) => convertToSats(e.target.value, selectedCurrency)}
-            helperText={converterReady ? `Will send ${formatAmount(amount)}` : 'Loading rates…'}
+            onChange={(e) => { setSendError(null); convertToSats(e.target.value, selectedCurrency) }}
+            error={Boolean(amountError)}
+            helperText={amountError || (!wantsRate || converterReady ? `Will send ${formatAmount(amount)}` :
+              rateUnavailable ? 'Rates are unavailable. Choose sats to continue.' : 'Loading rates…')}
             fullWidth
-            inputMode="decimal"
+            inputMode={selectedCurrency === 'SATS' ? 'numeric' : 'decimal'}
           />
         </Grid>
       </Grid>
@@ -457,16 +511,19 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, identi
         <Button
           variant="contained"
           disabled={!canSend}
-          onClick={() => setConfirmOpen(true)}
+          onClick={() => {
+            if (localQuoteWallet) void performSend(beginReview())
+            else setConfirmOpen(true)
+          }}
           startIcon={sending ? <CircularProgress size={18} sx={{ color: 'black' }} /> : null}
           fullWidth
         >
-          {sending ? 'Sending…' : 'Review and send'}
+          {sending ? 'Reviewing payment…' : 'Review and send'}
         </Button>
       </Stack>
 
-      <Dialog open={confirmOpen} onClose={() => !sending && setConfirmOpen(false)} fullWidth maxWidth="sm">
-        <DialogTitle>Confirm payment</DialogTitle>
+      <Dialog open={confirmOpen} onClose={closeReview} aria-labelledby="peer-payment-review-title" fullWidth maxWidth="sm">
+        <DialogTitle id="peer-payment-review-title">Confirm payment</DialogTitle>
         <DialogContent dividers>
           <Stack spacing={2}>
             <Typography variant="body2">From {shortKey(senderIdentity)} · {chain === 'ttn' ? 'TerraTestNet' : chain === 'main' ? 'Mainnet' : 'Testnet'}</Typography>
@@ -482,26 +539,32 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, identi
             <Box>
               <Typography variant="overline" color="text.secondary">Recipient gets</Typography>
               {chain === 'ttn' || (prefersFiat && !fiatRateReady)
-                ? <Typography variant="h6">{formatAmount(amount)}</Typography>
+                ? <Typography variant="h6">{formatAmount(feeReview?.quote.recipientAmount ?? amount)}</Typography>
                 : <Box>
                     {prefersFiat && <span aria-label="Approximate fiat amount">≈ </span>}<AmountDisplay>{amount}</AmountDisplay>
                     {prefersFiat && <Typography variant="caption" display="block">{formatAmount(amount)}</Typography>}
                   </Box>}
             </Box>
-            <Typography variant="body2" color="text.secondary">Network and wallet service fees can increase the debit.</Typography>
+            {feeReview ? <Box role="status">
+              <Typography color="text.secondary">Total from this wallet</Typography>
+              <Typography variant="h6">{formatAmount(feeReview.quote.total)}</Typography>
+              <Typography variant="body2" color="text.secondary">Network fee: {formatAmount(feeReview.quote.networkFee)} · Wallet storage fee: {formatAmount(feeReview.quote.storageFee)}</Typography>
+              <Typography variant="body2" color="text.secondary">Your wallet reserves funds while you review. Cancel to release them.</Typography>
+            </Box> : localQuoteWallet ? <Typography role="status">Checking the exact total and fees…</Typography> :
+              <Typography variant="body2" color="text.secondary">Network and wallet storage fees can increase the debit.</Typography>}
           </Stack>
         </DialogContent>
         <DialogActions sx={{ p: 2 }}>
-          <Button onClick={() => setConfirmOpen(false)} disabled={sending}>
+          <Button onClick={closeReview} disabled={sending && feeReview?.phase !== 'reviewing'}>
             Cancel
           </Button>
           <Button
             variant="contained"
-            onClick={performSend}
-            disabled={!canSend || sending}
-            startIcon={sending ? <CircularProgress size={16} sx={{ color: 'black' }} /> : null}
+            onClick={() => localQuoteWallet ? decideFeeReview.current?.(true) : void performSend()}
+            disabled={localQuoteWallet ? feeReview?.phase !== 'reviewing' : !canSend || sending}
+            startIcon={sending && feeReview?.phase !== 'reviewing' ? <CircularProgress size={16} sx={{ color: 'black' }} /> : null}
           >
-            {sending ? 'Sending…' : 'Send now'}
+            {feeReview?.phase === 'releasing' ? 'Cancelling…' : feeReview?.phase === 'sending' || (sending && !localQuoteWallet) ? 'Sending…' : 'Send now'}
           </Button>
         </DialogActions>
       </Dialog>

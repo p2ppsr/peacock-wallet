@@ -24,8 +24,8 @@ export function PermissionFeeDialog() {
     <DialogTitle id="access-fee-title">{pending.action} on the network?</DialogTitle>
     <DialogContent><Stack spacing={1}>
       {origin && <Typography sx={{ overflowWrap: 'anywhere' }}>{origin}</Typography>}
-      {pending.amount !== undefined && <Typography>Monthly limit: {pending.amount.toLocaleString()} sats</Typography>}
-      <Typography>This changes a saved permission. Your wallet may pay transaction and storage fees. The exact charge is unavailable before approval.</Typography>
+      {pending.amount !== undefined && <Typography>The app can spend up to {pending.amount.toLocaleString()} {wallet.environment.chain === 'ttn' ? 'test sats' : 'sats'} each month.</Typography>}
+      <Typography>This changes the access saved with your wallet. Network and storage fees may apply. The exact fee is unavailable.</Typography>
     </Stack></DialogContent>
     <DialogActions>
       <Button autoFocus onClick={() => pending.decide(false)}>Go back</Button>

@@ -1,10 +1,12 @@
 import { P2PKH, PublicKey, Transaction, type WalletInterface } from '@bsv/sdk'
 import { normalizeBRC100ByteArray, stringifyBRC100 } from '@bsv/sdk/wallet/BRC100ByteEncoding'
 import { PeerPayClient, STANDARD_PAYMENT_MESSAGEBOX, type PaymentToken } from '@bsv/message-box-client'
+import { Wallet } from '@bsv/wallet-toolbox-client'
 import { resolveWalletEnvironment, savedPaymentStoragePrefix, type WalletChain } from '../../../config'
 import { notifyWalletBalanceUpdated } from '../../../walletBalanceEvents'
 
-type Store = Pick<Storage, 'getItem' | 'setItem' | 'key' | 'length'>
+type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'key' | 'length'>
+export type PeerPaymentQuote = Readonly<{ recipientAmount: number; total: number; networkFee: number; storageFee: number }>
 export type ActivePaymentWallet = {
   assertCurrent: () => void
   wallet: WalletInterface
@@ -12,11 +14,19 @@ export type ActivePaymentWallet = {
   sender: string
   chain: WalletChain
   host: string
+  reviewExactCost?: (quote: PeerPaymentQuote) => Promise<boolean>
 }
 type Funding = Pick<PeerPayClient, 'createPaymentToken'>
 type Delivery = Pick<PeerPayClient, 'sendMessage'>
 
 export class SavedPaymentError extends Error {}
+export class SavedPaymentNotSent extends SavedPaymentError {
+  constructor(readonly cancelled: boolean) {
+    super(cancelled ? 'Payment cancelled. No payment was sent.' : 'The exact payment total could not be confirmed. No payment was sent.')
+  }
+}
+
+type QuoteState = { review: NonNullable<ActivePaymentWallet['reviewExactCost']>; cancelled: boolean; abortConfirmed: boolean; signingStarted: boolean }
 
 export type SavedPayment = {
   version: 1
@@ -72,11 +82,11 @@ function save(store: Store, payment: SavedPayment): void {
   store.setItem(key(payment), JSON.stringify(payment))
 }
 
-async function requireWallet(active: ActivePaymentWallet): Promise<void> {
-  active.assertCurrent()
+async function requireWallet(active: ActivePaymentWallet, checkScope = true): Promise<void> {
+  if (checkScope) active.assertCurrent()
   const { publicKey } = await active.wallet.getPublicKey({ identityKey: true }, active.originator)
   const { network } = await active.wallet.getNetwork({}, active.originator)
-  active.assertCurrent()
+  if (checkScope) active.assertCurrent()
   if (publicKey.toLowerCase() !== active.sender || network !== (active.chain === 'main' ? 'mainnet' : 'testnet') ||
       active.host !== resolveWalletEnvironment(active.chain).messageBoxHost) {
     throw new SavedPaymentError('The sending wallet or network changed. Open the original wallet to continue.')
@@ -99,10 +109,27 @@ async function verifyToken(active: ActivePaymentWallet, payment: SavedPayment, t
   if (matches.length !== 1) throw new SavedPaymentError(unknown)
 }
 
-function client(active: ActivePaymentWallet, funding?: SavedPayment): PeerPayClient {
+function inspectPlan(wallet: Wallet, reference: string, unsigned: Transaction, recipientAmount: number) {
+  const plan = Object.prototype.hasOwnProperty.call(wallet.pendingSignActions, reference) ? wallet.pendingSignActions[reference] : undefined
+  if (!plan || plan.reference !== reference || plan.tx.toHex() !== unsigned.toHex()) {
+    throw new SavedPaymentError('The exact pending payment is unavailable.')
+  }
+  const networkFee = unsigned.getFee()
+  const serviceOutputs = plan.dcr.outputs.filter(output => output.providedBy === 'storage' && output.purpose === 'service-charge')
+  const storageFee = serviceOutputs[0]?.satoshis ?? 0
+  if (serviceOutputs.length > 1 || serviceOutputs.some(output => unsigned.outputs[output.vout]?.satoshis !== output.satoshis) ||
+      ![recipientAmount, networkFee, storageFee, plan.amount].every(value => Number.isSafeInteger(value) && value >= 0) ||
+      plan.amount !== recipientAmount + networkFee + storageFee) {
+    throw new SavedPaymentError('The pending payment totals could not be reconciled.')
+  }
+  return { plan, quote: Object.freeze({ recipientAmount, total: plan.amount, networkFee, storageFee }) }
+}
+
+function client(active: ActivePaymentWallet, funding?: SavedPayment, quoteState?: QuoteState): PeerPayClient {
   const blocked = async () => { throw new SavedPaymentError('Retrying delivery cannot create another payment.') }
   let created = false
   let reference: string | undefined
+  let unsigned: Transaction | undefined
   let signing = false
   const walletClient = new Proxy(active.wallet, {
     get(target, property) {
@@ -110,10 +137,14 @@ function client(active: ActivePaymentWallet, funding?: SavedPayment): PeerPayCli
       if (funding && property === 'createAction') {
         return async (...[args, originator]: Parameters<WalletInterface['createAction']>) => {
           await requireWallet(active)
-          if (created) throw new SavedPaymentError(unknown)
+          if (created || (quoteState && (args.options?.signAndProcess !== false ||
+              args.outputs?.length !== 1 || args.outputs[0].satoshis !== funding.amount))) throw new SavedPaymentError(unknown)
           created = true
           const result = await target.createAction({ ...args, labels: [...(args.labels ?? []), label(funding)] }, originator)
           reference = result.signableTransaction?.reference
+          if (quoteState && result.signableTransaction) {
+            try { unsigned = Transaction.fromAtomicBEEF(result.signableTransaction.tx) } catch { /* validated by the SDK */ }
+          }
           return result
         }
       }
@@ -122,14 +153,31 @@ function client(active: ActivePaymentWallet, funding?: SavedPayment): PeerPayCli
           await requireWallet(active)
           if (!reference || args.reference !== reference || signing) throw new SavedPaymentError(unknown)
           signing = true
+          if (quoteState) {
+            if (!(target instanceof Wallet) || !unsigned) throw new SavedPaymentError('The exact pending payment is unavailable.')
+            const previous = inspectPlan(target, reference, unsigned, funding.amount)
+            if (!(await quoteState.review(previous.quote))) {
+              quoteState.cancelled = true
+              throw new SavedPaymentError('Payment review ended before approval.')
+            }
+            await requireWallet(active)
+            const current = inspectPlan(target, reference, unsigned, funding.amount)
+            if (current.plan !== previous.plan || current.quote.total !== previous.quote.total ||
+                current.quote.networkFee !== previous.quote.networkFee || current.quote.storageFee !== previous.quote.storageFee) {
+              throw new SavedPaymentError('The reviewed payment changed before signing.')
+            }
+            quoteState.signingStarted = true
+          }
           return await target.signAction(args, originator)
         }
       }
       if (funding && property === 'abortAction') {
         return async (...[args, originator]: Parameters<WalletInterface['abortAction']>) => {
-          await requireWallet(active)
           if (!reference || args.reference !== reference) throw new SavedPaymentError(unknown)
-          return await target.abortAction(args, originator)
+          await requireWallet(active, !quoteState || quoteState.signingStarted)
+          const result = await target.abortAction(args, originator)
+          if (quoteState) quoteState.abortConfirmed = result.aborted === true
+          return result
         }
       }
       const value = Reflect.get(target, property)
@@ -177,6 +225,9 @@ export async function sendSavedPayment(
 ): Promise<void> {
   if (!identityKey.test(recipient) || !identityKey.test(active.sender) || !paymentId.test(id) ||
       !Number.isSafeInteger(amount) || amount <= 0) throw new SavedPaymentError('Enter a full recipient identity key and a positive amount.')
+  if (active.reviewExactCost && (funding || !(active.wallet instanceof Wallet))) {
+    throw new SavedPaymentError('The built-in wallet is required for an exact payment review.')
+  }
   await requireWallet(active)
   const payment: SavedPayment = { version: 1, id, sender: active.sender, recipient, amount, chain: active.chain, host: active.host, state: 'creating' }
   if (store.getItem(key(payment)) || listSavedPayments(store, active.sender, active.chain)
@@ -187,12 +238,18 @@ export async function sendSavedPayment(
   try { save(store, payment) }
   catch { throw new SavedPaymentError('This device couldn’t save the payment. The wallet did not start a transaction.') }
   let pending: SavedPayment
+  const quoteState = active.reviewExactCost ? { review: active.reviewExactCost, cancelled: false, abortConfirmed: false, signingStarted: false } : undefined
   try {
-    const token = await (funding ?? client(active, payment)).createPaymentToken({ recipient, amount })
+    const token = await (funding ?? client(active, payment, quoteState)).createPaymentToken({ recipient, amount })
     // Once funding responds, retain its exact token before another wallet call can fail.
     pending = { ...payment, state: 'pending', body: stringifyBRC100(token) }
     save(store, pending)
   } catch {
+    if (quoteState?.abortConfirmed && !quoteState.signingStarted && store.getItem(key(payment)) === JSON.stringify(payment)) {
+      try { store.removeItem(key(payment)) }
+      catch { throw new SavedPaymentError('No payment was sent. The cancelled transfer could not be removed from saved transfers.') }
+      throw new SavedPaymentNotSent(quoteState.cancelled)
+    }
     throw new SavedPaymentError(unknown)
   } finally {
     notifyWalletBalanceUpdated()

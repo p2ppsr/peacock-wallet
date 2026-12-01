@@ -68,8 +68,11 @@ When a send is interrupted, open **Payments → Send → Saved payments** on the
 same device, with the original wallet and network. **Retry delivery** sends the
 original saved transaction through its relay. **Check wallet record** looks up
 the original transaction if the wallet did not return a complete receipt.
-The Send form shows what the recipient gets. Wallet service and network fees
-can increase the debit.
+The Send form shows what the recipient gets. The built-in wallet also shows
+the total it will deduct with the network and storage fees before signing.
+Review temporarily reserves funds. Cancel releases the reservation after the
+wallet confirms it was removed. Other signers show a variable-fee notice.
+TerraTestNet accepts whole test sats without loading exchange rates.
 
 Developers can seed the initial profile with `VITE_WALLET_ENVIRONMENT`; a user's saved
 selection takes precedence on later starts:
