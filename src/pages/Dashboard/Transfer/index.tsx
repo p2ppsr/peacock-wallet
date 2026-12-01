@@ -1,6 +1,6 @@
 import { usePaymentReview } from '../../../hooks/usePaymentReview'
 // src/routes/PeerPayRoute.tsx
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert,
   AlertTitle,
@@ -38,11 +38,23 @@ import { CurrencyConverter } from 'amountinator'
 import { useLocation, useNavigate } from 'react-router-dom'
 import useAsyncEffect from 'use-async-effect'
 import { ExchangeRateContext } from '../../../components/AmountDisplay/ExchangeRateContextProvider'
+import AmountDisplay from '../../../components/AmountDisplay'
+import { isSupportedFiatCurrency } from '../../../utils/currency'
+import type { WalletChain } from '../../../config'
 import { showSatoshiShopFundingModal, showSatoshiShopPendingTransactionsModal } from '../../Shop/shopModal'
 import {
   assertPeerPayAcceptanceSucceeded,
   PEER_PAY_ACCEPTANCE_ERROR_MESSAGE
 } from './peerPayAcceptance'
+import {
+  checkSavedPayment,
+  deliverSavedPayment,
+  listSavedPayments,
+  SavedPaymentError,
+  sendSavedPayment,
+  type ActivePaymentWallet,
+  type SavedPayment
+} from './savedPayments'
 
 export type PeerPayRouteProps = {
   defaultRecipient?: string
@@ -51,7 +63,7 @@ export type PeerPayRouteProps = {
 type PaymentFormProps = {
   walletClient: WalletInterface | null
   senderIdentity: string
-  chain: string
+  chain: WalletChain
   adminOriginator: string
   peerPay: PeerPayClient | null
   messageBoxHost: string
@@ -79,11 +91,31 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, identi
   const [resolvedIdentity, setResolvedIdentity] = useState<ResolvedIdentity | null>(defaultRecipient ? { identityKey: defaultRecipient } : null)
   const [sendError, setSendError] = useState<string | null>(null)
   const [lastSent, setLastSent] = useState<{ identity: ResolvedIdentity; amount: number } | null>(null)
+  const [savedRevision, setSavedRevision] = useState(0)
+  const [checked, setChecked] = useState<{ id: string; message: string } | null>(null)
+  const { settings } = useContext(WalletContext)
+  const { isFiatPreferred, satoshisPerUSD, fiatPerUSD } = useContext(ExchangeRateContext)
+  const preferredCurrency = String(settings.currency ?? '').toUpperCase()
+  const prefersFiat = preferredCurrency ? isSupportedFiatCurrency(preferredCurrency) : isFiatPreferred
+  const fiatRateReady = Number.isFinite(satoshisPerUSD) && satoshisPerUSD > 0 &&
+    (!preferredCurrency || preferredCurrency === 'USD' || Number.isFinite(fiatPerUSD[preferredCurrency]))
   const sendingRef = useRef(false)
   const lookupGeneration = useRef(0)
   const [searchLoading, setSearchLoading] = useState(false)
 
-  const identityKeyPattern = /^[0-9a-f]{20,}$/i
+  const identityKeyPattern = /^0[23][0-9a-f]{64}$/i
+  const scope = useMemo(() => ({
+    wallet: walletClient, sender: senderIdentity, chain, host: messageBoxHost, originator: adminOriginator
+  }), [walletClient, senderIdentity, chain, messageBoxHost, adminOriginator])
+  const currentScope = useRef<typeof scope | null>(null)
+  useLayoutEffect(() => {
+    currentScope.current = scope
+    return () => { currentScope.current = null }
+  }, [scope])
+  const saved = useMemo(() => {
+    try { return listSavedPayments(localStorage, senderIdentity, chain) }
+    catch { return null }
+  }, [senderIdentity, chain, savedRevision])
 
   useAsyncEffect(async () => {
     await currencyConverter.initialize()
@@ -91,7 +123,7 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, identi
   }, [])
 
   const shortKey = (value: string) => value.length > 16 ? `${value.slice(0, 8)}…${value.slice(-6)}` : value
-  const formatAmount = (value: number) => `${value.toLocaleString()} sats`
+  const formatAmount = (value: number) => `${value.toLocaleString()} ${chain === 'ttn' ? 'test sats' : 'sats'}`
 
   const convertToSats = useCallback((value: string, currency: string) => {
     const raw = value.replace(/[^0-9.]/g, '')
@@ -206,55 +238,77 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, identi
     }
   }, [resolvedIdentity])
 
-  const effectiveRecipient = (resolvedIdentity?.identityKey ?? searchValue).trim()
+  const effectiveRecipient = (resolvedIdentity?.identityKey ?? searchValue).trim().toLowerCase()
   const hasRecipient = effectiveRecipient.length > 0
-  const isRecipientLikelyValid = resolvedIdentity
-    ? !!resolvedIdentity.identityKey
-    : identityKeyPattern.test(effectiveRecipient)
+  const isRecipientLikelyValid = identityKeyPattern.test(effectiveRecipient)
 
   const identityError = !hasRecipient
     ? null
-    : resolvedIdentity
+    : isRecipientLikelyValid
       ? null
-      : isRecipientLikelyValid
-        ? null
-        : 'Identity keys are hex values. Paste a full key or search above.'
+      : 'Paste a full identity key or search by name.'
 
-  const canSend = !!walletClient && !!senderIdentity && peerPay !== null && hasRecipient && isRecipientLikelyValid && amount > 0 && !sending
+  const alreadySaved = saved?.some(payment => payment.recipient === effectiveRecipient && payment.amount === amount)
+  const canSend = !!walletClient && !!senderIdentity && peerPay !== null && hasRecipient &&
+    isRecipientLikelyValid && amount > 0 && !sending && saved !== null && !alreadySaved
 
   const { confirmOpen, setConfirmOpen, assertCurrent } = usePaymentReview({
     wallet: walletClient, client: peerPay, sender: senderIdentity, recipient: effectiveRecipient,
     chain, amount, route: 'identity', host: messageBoxHost
   }, setSendError)
+  const active = (verifyReview?: () => void): ActivePaymentWallet => {
+    if (!walletClient) throw new SavedPaymentError('Open the sending wallet to continue.')
+    return { ...scope, wallet: walletClient, assertCurrent: () => {
+      if (currentScope.current !== scope) throw new SavedPaymentError('The sending wallet changed. Open the original wallet to continue.')
+      verifyReview?.()
+    } }
+  }
+  const reportError = (error: unknown) => {
+    setSendError(error instanceof SavedPaymentError ? error.message : 'We couldn’t verify this payment. Check your saved payments before sending again.')
+  }
   const performSend = async () => {
     if (!canSend || !peerPay || !walletClient || sendingRef.current) return
     sendingRef.current = true
     try {
       setSending(true)
       setSendError(null)
-      assertCurrent()
-      const { publicKey } = await walletClient.getPublicKey({ identityKey: true }, adminOriginator)
-      if (publicKey !== senderIdentity) throw new Error('The sending wallet changed. Review this payment again.')
-      assertCurrent()
-      await peerPay.sendLivePayment({
-        recipient: effectiveRecipient,
-        amount
-      }, messageBoxHost)
+      await sendSavedPayment(active(assertCurrent), localStorage, effectiveRecipient, amount, crypto.randomUUID())
       onSent?.()
-      toast.success('Payment sent')
       setLastSent({ identity: resolvedIdentity ?? { identityKey: effectiveRecipient }, amount })
       setAmountInput('')
       setAmount(0)
       setSearchValue('')
       setResolvedIdentity(null)
-    } catch (e) {
-      const message = (e as Error)?.message ?? 'Failed to send payment'
-      setSendError(message)
-      toast.error(message)
+    } catch (error) {
+      reportError(error)
     } finally {
       sendingRef.current = false
       setSending(false)
       setConfirmOpen(false)
+      setSavedRevision(value => value + 1)
+    }
+  }
+  const recover = async (payment: SavedPayment, deliver: boolean) => {
+    if (sendingRef.current) return
+    sendingRef.current = true
+    setSending(true)
+    setSendError(null)
+    setChecked(null)
+    try {
+      if (deliver) {
+        await deliverSavedPayment(active(), localStorage, payment)
+        setLastSent({ identity: { identityKey: payment.recipient }, amount: payment.amount })
+        onSent?.()
+      } else {
+        const message = await checkSavedPayment(active(), localStorage, payment)
+        setChecked({ id: payment.id, message })
+      }
+    } catch (error) {
+      reportError(error)
+    } finally {
+      sendingRef.current = false
+      setSending(false)
+      setSavedRevision(value => value + 1)
     }
   }
 
@@ -266,9 +320,33 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, identi
           onClose={() => setLastSent(null)}
           sx={{ borderRadius: 2 }}
         >
-          <AlertTitle>Payment sent</AlertTitle>
-          Sent {formatAmount(lastSent.amount)} to {lastSent.identity.name ?? shortKey(lastSent.identity.identityKey)}
+          <AlertTitle>Payment delivered</AlertTitle>
+          {formatAmount(lastSent.amount)} to {lastSent.identity.name ?? shortKey(lastSent.identity.identityKey)}. The recipient can accept it in Receive.
         </Alert>
+      )}
+      {saved === null && <Alert severity="error">Saved payments could not be read. Check your wallet records before sending again.</Alert>}
+      {saved && saved.length > 0 && (
+        <Box component="section" aria-label="Saved payments">
+          <Stack spacing={1.5}>
+            <Typography variant="h6">Saved payments</Typography>
+            {saved.map(payment => (
+              <Alert key={payment.id} severity="warning">
+                <AlertTitle>{formatAmount(payment.amount)} to {shortKey(payment.recipient)}</AlertTitle>
+                <Typography variant="body2" role={checked?.id === payment.id ? 'status' : undefined}>
+                  {checked?.id === payment.id ? checked.message : (
+                    payment.state === 'pending'
+                      ? 'Delivery is unconfirmed. Retry the saved payment to the same recipient.'
+                      : 'The wallet hasn’t confirmed this payment. Check the original before sending again.'
+                  )}
+                </Typography>
+                <Stack direction="row" flexWrap="wrap" spacing={1} sx={{ mt: 1 }}>
+                  {payment.state === 'pending' && <Button disabled={sending} onClick={() => void recover(payment, true)}>Retry delivery</Button>}
+                  <Button disabled={sending} onClick={() => void recover(payment, false)}>Check wallet record</Button>
+                </Stack>
+              </Alert>
+            ))}
+          </Stack>
+        </Box>
       )}
 
       <Stack spacing={1}>
@@ -310,7 +388,7 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, identi
               {...params}
               label="Recipient"
               placeholder="Search by name or paste identity key"
-              helperText="We only send to BRC100 identities, NOT old-style type-1."
+              helperText="Peacock sends to a wallet identity key."
               onKeyDown={handleRecipientKeyDown}
             />
           )}
@@ -402,10 +480,15 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, identi
               </Typography>
             </Box>
             <Box>
-              <Typography variant="overline" color="text.secondary">Amount</Typography>
-              <Typography variant="h6">{formatAmount(amount)}</Typography>
-              <Typography variant="caption" color="text.secondary">From {selectedCurrency} {amountInput || '0'}</Typography>
+              <Typography variant="overline" color="text.secondary">Recipient gets</Typography>
+              {chain === 'ttn' || (prefersFiat && !fiatRateReady)
+                ? <Typography variant="h6">{formatAmount(amount)}</Typography>
+                : <Box>
+                    {prefersFiat && <span aria-label="Approximate fiat amount">≈ </span>}<AmountDisplay>{amount}</AmountDisplay>
+                    {prefersFiat && <Typography variant="caption" display="block">{formatAmount(amount)}</Typography>}
+                  </Box>}
             </Box>
+            <Typography variant="body2" color="text.secondary">Network and wallet service fees can increase the debit.</Typography>
           </Stack>
         </DialogContent>
         <DialogActions sx={{ p: 2 }}>
@@ -756,7 +839,10 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
     msg: '',
     severity: 'info',
   })
-  const [identityKey, setIdentityKey] = useState('')
+  const identityScope = useMemo(() => ({ wallet: walletClientForPeerPay, chain: environment.chain, originator: adminOriginator }),
+    [walletClientForPeerPay, environment.chain, adminOriginator])
+  const [identity, setIdentity] = useState<{ scope: typeof identityScope; key: string } | null>(null)
+  const identityKey = identity?.scope === identityScope ? identity.key : ''
   const [copied, setCopied] = useState(false)
   const [activeTab, setActiveTab] = useState<'send' | 'receive' | 'buy'>(() => {
     const tabParam = new URLSearchParams(location.search).get('tab')
@@ -821,19 +907,19 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
   }, [peerPay, environment.messageBoxHost])
 
   useEffect(() => {
-    if (!walletClientForPeerPay || !adminOriginator) return undefined
+    if (!identityScope.wallet || !identityScope.originator) return undefined
 
     let mounted = true
-    walletClientForPeerPay.getPublicKey({ identityKey: true }, adminOriginator)
+    identityScope.wallet.getPublicKey({ identityKey: true }, identityScope.originator)
       .then(({ publicKey }) => {
-        if (mounted) setIdentityKey(publicKey)
+        if (mounted) setIdentity({ scope: identityScope, key: publicKey.toLowerCase() })
       })
       .catch(() => {
-        if (mounted) setIdentityKey('')
+        if (mounted) setIdentity(null)
       })
 
     return () => { mounted = false }
-  }, [walletClientForPeerPay, adminOriginator])
+  }, [identityScope])
 
   const handleCopyIdentityKey = useCallback(() => {
     if (!identityKey) return

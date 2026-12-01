@@ -28,6 +28,7 @@ import RecentActions from '../../../components/RecentActions'
 import AccessAtAGlance from '../../../components/AccessAtAGlance'
 import fetchAndCacheAppData from '../../../utils/fetchAndCacheAppData'
 import { openUrl } from '../../../utils/openUrl'
+import { walletActionFee } from '../../../utils/walletActionFee'
 
 /* ------------------------------------------------------------------
  *  Constants & helpers
@@ -79,22 +80,7 @@ interface TransformedWalletAction extends WalletAction {
   fees?: number
 }
 const transformActions = (actions: WalletAction[]): TransformedWalletAction[] =>
-  actions.map(a => {
-    const inputSum = (a.inputs ?? []).reduce(
-      (s, i) => s + Number(i.sourceSatoshis),
-      0,
-    )
-    const outputSum = (a.outputs ?? []).reduce(
-      (s, o) => s + Number(o.satoshis),
-      0,
-    )
-
-    return {
-      ...a,
-      amount: a.satoshis,
-      fees: inputSum - outputSum || undefined,
-    }
-  })
+  actions.map(action => ({ ...action, amount: action.satoshis, fees: walletActionFee(action) }))
 
 /* ------------------------------------------------------------------
  *  Router state

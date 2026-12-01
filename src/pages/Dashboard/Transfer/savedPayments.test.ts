@@ -1,0 +1,159 @@
+import { LockingScript, P2PKH, PrivateKey, Transaction, UnlockingScript, type WalletInterface } from '@bsv/sdk'
+import { PeerPayClient } from '@bsv/message-box-client'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { isSavedPaymentStorageKey, prepareWalletEnvironmentSwitch, resolveWalletEnvironment } from '../../../config'
+import { checkSavedPayment, deliverSavedPayment, listSavedPayments, sendSavedPayment, type ActivePaymentWallet } from './savedPayments'
+
+const id = '11111111-0000-4000-8000-000000000000'
+const second = '22222222-0000-4000-8000-000000000000'
+const owner = PrivateKey.fromHex('01').toPublicKey()
+const recipient = PrivateKey.fromHex('02').toPublicKey().toString()
+const amount = 25
+const host = resolveWalletEnvironment('ttn').messageBoxHost
+
+function fixture() {
+  const source = new Transaction()
+  source.addOutput({ lockingScript: LockingScript.fromHex('51'), satoshis: 50 })
+  const transaction = new Transaction()
+  transaction.addInput({ sourceTransaction: source, sourceOutputIndex: 0, unlockingScript: new UnlockingScript([]) })
+  transaction.addOutput({ satoshis: amount, lockingScript: new P2PKH().lock(owner.toAddress()) })
+  const token = { amount, transaction: transaction.toAtomicBEEF(), customInstructions: { derivationPrefix: 'cHJlZml4', derivationSuffix: 'c3VmZml4' } }
+  const values = new Map<string, string>()
+  const store = {
+    getItem: (name: string) => values.get(name) ?? null,
+    setItem: (name: string, value: string) => { values.set(name, value) },
+    removeItem: (name: string) => { values.delete(name) },
+    key: (index: number) => [...values.keys()][index] ?? null,
+    get length() { return values.size },
+  }
+  const wallet = {
+    getPublicKey: vi.fn(async () => ({ publicKey: owner.toString() })),
+    getNetwork: vi.fn(async () => ({ network: 'testnet' })),
+    listActions: vi.fn(async () => ({
+      totalActions: 1, actions: [{ isOutgoing: true, labels: [`peacock send ${id}`] }]
+    })),
+    createHmac: vi.fn(async () => ({ hmac: Array<number>(32).fill(0) })),
+    createAction: vi.fn(),
+    signAction: vi.fn()
+  }
+  const active: ActivePaymentWallet = { wallet: wallet as unknown as WalletInterface, sender: owner.toString(), chain: 'ttn', host, originator: 'wallet.internal', assertCurrent: vi.fn() }
+  return { active, wallet, token, store, values, funding: { createPaymentToken: vi.fn(async () => token) }, relay: { sendMessage: vi.fn() } }
+}
+
+afterEach(() => vi.restoreAllMocks())
+
+describe('saved PeerPay transfers', () => {
+  it('runs the installed PeerPay token builder with one labelled action and its matching signature', async () => {
+    const { active, store, relay, token, wallet } = fixture()
+    const reference = 'cGVhY29jaw=='
+    wallet.createAction.mockResolvedValueOnce({ signableTransaction: { tx: token.transaction, reference } })
+    wallet.signAction.mockResolvedValueOnce({ tx: token.transaction })
+    await sendSavedPayment(active, store, recipient, amount, id, undefined, relay)
+    expect(wallet.createAction).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      labels: ['peerpay', `peacock send ${id}`],
+      outputs: [expect.objectContaining({ satoshis: amount })]
+    }), active.originator)
+    expect(wallet.signAction).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ reference }), active.originator)
+    expect(relay.sendMessage).toHaveBeenCalledOnce()
+    expect(listSavedPayments(store, active.sender, active.chain)).toEqual([])
+  })
+
+  it('persists the intent and exact token before transmission, then retries only that token after reopening', async () => {
+    const { active, store, relay, funding, token } = fixture()
+    funding.createPaymentToken.mockImplementationOnce(async () => {
+      expect(listSavedPayments(store, active.sender, active.chain)[0].state).toBe('creating')
+      return token
+    })
+    relay.sendMessage.mockImplementationOnce(async () => {
+      expect(listSavedPayments(store, active.sender, active.chain)[0].state).toBe('pending')
+      throw new Error('Acknowledgement lost')
+    })
+    await expect(sendSavedPayment(active, store, recipient, amount, id, funding, relay)).rejects.toThrow('Delivery is still unconfirmed')
+    const [pending] = listSavedPayments(store, active.sender, active.chain)
+    await expect(sendSavedPayment(active, store, recipient, amount, second, funding, relay)).rejects.toThrow('already saved')
+    relay.sendMessage.mockRejectedValueOnce(new Error('Message Box send failed with HTTP 400 (ERR_DUPLICATE_MESSAGE).'))
+    await deliverSavedPayment(active, store, pending, relay)
+    expect(funding.createPaymentToken).toHaveBeenCalledTimes(1)
+    expect(relay.sendMessage).toHaveBeenCalledTimes(2)
+    expect(relay.sendMessage.mock.calls[0]).toEqual(relay.sendMessage.mock.calls[1])
+    expect(relay.sendMessage.mock.calls[0][1]).toBe(host)
+    expect(listSavedPayments(store, active.sender, active.chain)).toEqual([])
+  })
+
+  it('keeps an unknown creation and checks the exact wallet label without funding again', async () => {
+    const { active, store, relay, funding, wallet } = fixture()
+    funding.createPaymentToken.mockRejectedValueOnce(new Error('Wallet response lost'))
+    await expect(sendSavedPayment(active, store, recipient, amount, id, funding, relay)).rejects.toThrow('couldn’t confirm')
+    const [pending] = listSavedPayments(store, active.sender, active.chain)
+    expect(pending.state).toBe('creating')
+    await expect(checkSavedPayment(active, store, pending)).resolves.toContain('original transaction appears')
+    expect(wallet.listActions).toHaveBeenCalledWith({ labels: [`peacock send ${id}`], labelQueryMode: 'all', includeLabels: true, limit: 2 }, active.originator)
+    await expect(deliverSavedPayment(active, store, pending, relay)).rejects.toThrow('Review the saved payment')
+    expect(relay.sendMessage).not.toHaveBeenCalled()
+    expect(wallet.createAction).not.toHaveBeenCalled()
+  })
+
+  it('keeps journal entries across a network switch and refuses a mismatched wallet or host', async () => {
+    const { active, store, values, relay, funding, wallet } = fixture()
+    relay.sendMessage.mockRejectedValueOnce(new Error('Offline'))
+    await expect(sendSavedPayment(active, store, recipient, amount, id, funding, relay)).rejects.toThrow()
+    expect(isSavedPaymentStorageKey([...values.keys()][0])).toBe(true)
+    expect(isSavedPaymentStorageKey('peacock:terratestnet:wallet:v1:snap')).toBe(false)
+    prepareWalletEnvironmentSwitch('mainnet', store, { clear() {} })
+    expect(listSavedPayments(store, active.sender, 'main')).toEqual([])
+    const [pending] = listSavedPayments(store, active.sender, 'ttn')
+    await expect(deliverSavedPayment({ ...active, host: 'https://other.example' }, store, pending, relay)).rejects.toThrow('Open the sending wallet')
+    wallet.getNetwork.mockResolvedValueOnce({ network: 'mainnet' })
+    await expect(deliverSavedPayment(active, store, pending, relay)).rejects.toThrow('network changed')
+    expect(relay.sendMessage).toHaveBeenCalledTimes(1)
+  })
+
+  it('saves the returned token if the sender switches wallets before delivery', async () => {
+    const { active, store, relay, funding, token } = fixture()
+    funding.createPaymentToken.mockImplementationOnce(async () => {
+      vi.mocked(active.assertCurrent).mockImplementationOnce(() => { throw new Error('Wallet changed') })
+      return token
+    })
+    await expect(sendSavedPayment(active, store, recipient, amount, id, funding, relay)).rejects.toThrow('Wallet changed')
+    expect(relay.sendMessage).not.toHaveBeenCalled()
+    const [pending] = listSavedPayments(store, active.sender, active.chain)
+    expect(pending.state).toBe('pending')
+    await deliverSavedPayment(active, store, pending, relay)
+    expect(funding.createPaymentToken).toHaveBeenCalledOnce()
+    expect(relay.sendMessage).toHaveBeenCalledOnce()
+  })
+
+  it('does not start a transaction when the device cannot save the intent', async () => {
+    const { active, store, relay, funding } = fixture()
+    store.setItem = () => { throw new Error('Storage quota exceeded') }
+    await expect(sendSavedPayment(active, store, recipient, amount, id, funding, relay)).rejects.toThrow('did not start a transaction')
+    expect(funding.createPaymentToken).not.toHaveBeenCalled()
+  })
+
+  it('refuses a changed recipient derivation and a relay attempt to create another action', async () => {
+    const { active, store, relay, funding, wallet } = fixture()
+    relay.sendMessage.mockRejectedValueOnce(new Error('Offline'))
+    await expect(sendSavedPayment(active, store, recipient, amount, id, funding, relay)).rejects.toThrow()
+    const [pending] = listSavedPayments(store, active.sender, 'ttn')
+    wallet.getPublicKey.mockImplementationOnce(async () => ({ publicKey: active.sender }))
+      .mockResolvedValueOnce({ publicKey: recipient })
+    await expect(deliverSavedPayment(active, store, pending, relay)).rejects.toThrow('could not be verified')
+    const sendMessage = vi.spyOn(PeerPayClient.prototype, 'sendMessage').mockImplementation(async function (this: PeerPayClient) {
+      const underlying = Reflect.get(this, 'walletClient') as WalletInterface
+      await underlying.createAction({ description: 'Relay retry fee' })
+      throw new Error('A relay retry could create an action')
+    })
+    await expect(deliverSavedPayment(active, store, pending)).rejects.toThrow('Delivery is still unconfirmed')
+    expect(sendMessage).toHaveBeenCalledOnce()
+    expect(wallet.createAction).not.toHaveBeenCalled()
+  })
+
+  it('keeps a corrupt journal closed to funding', async () => {
+    const { active, store, values, relay, funding } = fixture()
+    funding.createPaymentToken.mockRejectedValueOnce(new Error('Wallet response lost'))
+    await expect(sendSavedPayment(active, store, recipient, amount, id, funding, relay)).rejects.toThrow()
+    values.set([...values.keys()][0], '{')
+    await expect(sendSavedPayment(active, store, recipient, amount, second, funding, relay)).rejects.toThrow('could not be read')
+    expect(funding.createPaymentToken).toHaveBeenCalledTimes(1)
+  })
+})

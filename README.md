@@ -64,6 +64,13 @@ unlock screen or under **Settings → Advanced Settings → Network & services**
 profiles reloads Peacock, keeps local unlock state isolated by network, and clears cached
 wallet views plus pending app connections before the new network starts.
 
+When a send is interrupted, open **Payments → Send → Saved payments** on the
+same device, with the original wallet and network. **Retry delivery** sends the
+original saved transaction through its relay. **Check wallet record** looks up
+the original transaction if the wallet did not return a complete receipt.
+The Send form shows what the recipient gets. Wallet service and network fees
+can increase the debit.
+
 Developers can seed the initial profile with `VITE_WALLET_ENVIRONMENT`; a user's saved
 selection takes precedence on later starts:
 
