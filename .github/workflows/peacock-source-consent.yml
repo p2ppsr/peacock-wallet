@@ -1,0 +1,51 @@
+name: Verify macOS consent on the reviewed source
+on:
+  push:
+    branches: [codex/peacock-macos-consent-proof]
+    paths: ['.github/workflows/peacock-source-consent.yml', 'scripts/macos-consent-preflight/**']
+permissions:
+  contents: read
+jobs:
+  native:
+    if: github.repository == 'p2ppsr/peacock-wallet' && github.actor == 'ty-everett'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cpu: arm64
+            runner: macos-15
+          - cpu: x86_64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      CPU: ${{ matrix.cpu }}
+      SOURCE_SHA: '946b9796075bbc20ce20903b6b2ea31301549f86'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: product
+          ref: ${{ env.SOURCE_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.1
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './product/src-tauri -> target'
+      - name: Build the exact reviewed source using ad-hoc signing on this runner
+        shell: bash
+        working-directory: product
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(uname -m)" = "$CPU"
+          npm ci
+          npm run tauri -- build --debug --ci --bundles app --config '{"bundle":{"createUpdaterArtifacts":false,"macOS":{"signingIdentity":"-"}}}'
+      - name: Exercise first-run consent, local bridge and window on the actual architecture
+        shell: bash
+        run: bash scripts/macos-consent-preflight/check.sh
