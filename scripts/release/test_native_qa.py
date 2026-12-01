@@ -1,6 +1,7 @@
 """Offline controls for the installed-app witness. All GPG keys below are temporary fixtures."""
 import hashlib
 import io
+import json
 import importlib.util
 import os
 import platform
@@ -8,6 +9,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import Mock, patch
 
 
@@ -66,6 +68,55 @@ class NativeQA(unittest.TestCase):
             with patch.object(native, "quiet", side_effect=failure), \
                     self.assertRaisesRegex(native.CheckFailure, f"^Mac wallet control not-now: {report}$"):
                 native.wallet_control("private-path", "not-now", Mock(pid=123), {})
+
+    def test_encrypted_handoff_contains_only_verified_dmg_and_bound_provenance(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "candidate").mkdir()
+            installer = root / "candidate/user-wallet-macos-arm64.dmg"
+            installer.write_bytes(b"exact disposable disk image")
+            (installer.parent / "updater.tar.gz").write_bytes(b"unrelated payload")
+            (root / "private-log").write_bytes(b"unrelated diagnostic")
+            def fixture_key(name):
+                key = root / name
+                subprocess.run(["age-keygen", "-o", key], check=True, capture_output=True)
+                return key, subprocess.check_output(["age-keygen", "-y", key], text=True).strip()
+            key, recipient = fixture_key("fixture.key")
+            wrong_key, _ = fixture_key("other.key")
+            state = {"role": "macos-arm64", "source": "5" * 40, "sha256": native.read_hash(installer)}
+            inputs = dict(CANDIDATE_RECIPIENT=recipient, STAGE_RUN="143", ARTIFACT_ID="321", ARCHIVE_DIGEST="6"*64,
+                          GITHUB_RUN_ID="234", GITHUB_RUN_ATTEMPT="2", GITHUB_SHA="4"*40,
+                          GITHUB_REPOSITORY="p2ppsr/peacock-wallet")
+            with patch.dict(os.environ, inputs):
+                native.seal_mac_handoff(root, installer, "0.9.10", state)
+            ciphertext = root / "operator.age"
+            self.assertTrue(ciphertext.read_bytes().startswith(b"age-encryption.org/v1"))
+            self.assertNotIn(installer.read_bytes(), ciphertext.read_bytes())
+            rejected = subprocess.run(["age", "-d", "-i", wrong_key, ciphertext], capture_output=True)
+            self.assertNotEqual(rejected.returncode, 0)
+            clear = subprocess.check_output(["age", "-d", "-i", key, ciphertext])
+            with zipfile.ZipFile(io.BytesIO(clear)) as package:
+                self.assertEqual(package.namelist(), [installer.name, "provenance.json"])
+                self.assertEqual(package.read(installer.name), installer.read_bytes())
+                self.assertEqual(json.loads(package.read("provenance.json")), {
+                    "schema": 1, "repository": inputs["GITHUB_REPOSITORY"], "product": native.IDENTIFIER,
+                    "role": state["role"], "version": "0.9.10", "source": state["source"],
+                    "stage": {"run": "143", "artifact": "321", "archiveSha256": "6"*64},
+                    "qa": {"run": "234", "attempt": "2", "verifier": "4"*40},
+                    "installer": {"name": installer.name, "sha256": state["sha256"]},
+                })
+            ciphertext.unlink()
+            with patch.dict(os.environ, inputs):
+                with self.assertRaisesRegex(native.CheckFailure, "Installer changed"):
+                    native.seal_mac_handoff(root, installer, "0.9.10", {**state, "sha256": "0"*64})
+                with self.assertRaisesRegex(native.CheckFailure, "Expected one verified Mac installer"):
+                    native.seal_mac_handoff(root, installer, "0.9.10", {**state, "role": "macos-x64"})
+                installer.unlink()
+                installer.symlink_to(root / "private-log")
+                with self.assertRaisesRegex(native.CheckFailure, "Expected one verified Mac installer"):
+                    native.seal_mac_handoff(root, installer, "0.9.10", state)
+            self.assertFalse(ciphertext.exists())
+            self.assertEqual(list(root.rglob("*.zip")), [])
 
     def test_mac_issuer_and_unsolicited_trust_are_rejected(self):
         self.assertIn('certificate leaf[subject.OU] = "A1B2C3D4E5"', native.apple_requirement("A1B2C3D4E5"))
