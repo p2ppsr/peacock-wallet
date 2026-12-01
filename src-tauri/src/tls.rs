@@ -2,12 +2,17 @@ use std::{
     fs,
     io::BufReader,
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::Arc,
 };
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+use std::path::Path;
+#[cfg(target_os = "linux")]
 use std::{env, process::Command};
+
+#[cfg(target_os = "macos")]
+mod macos_trust;
 
 #[cfg(target_os = "windows")]
 mod windows_trust;
@@ -17,9 +22,6 @@ use rustls::{Certificate as RustlsCertificate, PrivateKey, ServerConfig};
 use tauri::{AppHandle, Manager};
 
 const CERT_LABEL: &str = "User Wallet Localhost";
-// Legacy labels we previously used; keep them so we don't keep re-adding the cert on macOS
-#[cfg(target_os = "macos")]
-const CERT_LABEL_ALIASES: &[&str] = &["Metanet Desktop Localhost", "Metanet Localhost"];
 const CERT_FILE: &str = "metanet-localhost.pem";
 const KEY_FILE: &str = "metanet-localhost-key.pem";
 const CERT_DER_FILE: &str = "metanet-localhost.der";
@@ -56,8 +58,8 @@ pub fn ensure_localhost_tls(app: &AppHandle) -> Result<LocalhostTls, String> {
         newly_created = true;
     }
 
-    let server_config = load_rustls_config(&paths)?;
-    trust_certificate(&paths, newly_created)?;
+    let (server_config, served_certificate) = load_rustls_config(&paths)?;
+    trust_certificate(&paths, newly_created, served_certificate)?;
 
     Ok(LocalhostTls { server_config })
 }
@@ -100,7 +102,7 @@ fn generate_certificate(paths: &CertPaths) -> Result<(), String> {
     Ok(())
 }
 
-fn load_rustls_config(paths: &CertPaths) -> Result<Arc<ServerConfig>, String> {
+fn load_rustls_config(paths: &CertPaths) -> Result<(Arc<ServerConfig>, Vec<u8>), String> {
     let cert_file =
         fs::File::open(&paths.cert_path).map_err(|e| format!("failed to open certificate: {e}"))?;
     let mut cert_reader = BufReader::new(cert_file);
@@ -110,9 +112,11 @@ fn load_rustls_config(paths: &CertPaths) -> Result<Arc<ServerConfig>, String> {
         .map(RustlsCertificate)
         .collect::<Vec<_>>();
 
-    if cert_chain.is_empty() {
-        return Err("parsed certificate chain is empty".into());
-    }
+    let served_certificate = cert_chain
+        .first()
+        .ok_or_else(|| "parsed certificate chain is empty".to_string())?
+        .0
+        .clone();
 
     let key_file =
         fs::File::open(&paths.key_path).map_err(|e| format!("failed to open private key: {e}"))?;
@@ -139,86 +143,40 @@ fn load_rustls_config(paths: &CertPaths) -> Result<Arc<ServerConfig>, String> {
         .with_single_cert(cert_chain, key)
         .map_err(|e| format!("failed to build rustls config: {e}"))?;
 
-    Ok(Arc::new(config))
+    Ok((Arc::new(config), served_certificate))
 }
 
-fn trust_certificate(paths: &CertPaths, _newly_created: bool) -> Result<(), String> {
+fn trust_certificate(
+    _paths: &CertPaths,
+    _newly_created: bool,
+    _served_certificate: Vec<u8>,
+) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
-        trust_on_macos(&paths.cert_path, _newly_created)?;
+        if let Err(error) = macos_trust::start(_served_certificate) {
+            eprintln!("could not start the macOS certificate trust request: {error}");
+        }
     }
 
     #[cfg(target_os = "windows")]
     {
-        let cert_der = paths.cert_der_path.clone();
-        if let Err(error) = request_windows_trust(move || trust_on_windows(&cert_der)) {
+        let cert_der = _paths.cert_der_path.clone();
+        if let Err(error) = request_platform_trust(move || trust_on_windows(&cert_der)) {
             eprintln!("could not start the Windows certificate trust request: {error}");
         }
     }
 
     #[cfg(target_os = "linux")]
     {
-        trust_on_linux(&paths.cert_path, _newly_created)?;
+        trust_on_linux(&_paths.cert_path, _newly_created)?;
     }
 
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
-fn trust_on_macos(cert_path: &Path, newly_created: bool) -> Result<(), String> {
-    if !newly_created {
-        // If any known label is already trusted, skip re-adding (avoids repeated prompts)
-        for label in std::iter::once(CERT_LABEL).chain(CERT_LABEL_ALIASES.iter().copied()) {
-            if let Ok(status) = Command::new("security")
-                .arg("find-certificate")
-                .arg("-c")
-                .arg(label)
-                .status()
-            {
-                if status.success() {
-                    return Ok(());
-                }
-            }
-        }
-    }
-
-    let keychain = env::var("HOME")
-        .map(PathBuf::from)
-        .map(|mut path| {
-            path.push("Library/Keychains/login.keychain-db");
-            path
-        })
-        .map_err(|e| format!("failed to resolve keychain path: {e}"))?;
-
-    let status = Command::new("security")
-        .arg("add-trusted-cert")
-        .arg("-d")
-        .arg("-r")
-        .arg("trustRoot")
-        .arg("-k")
-        .arg(&keychain)
-        .arg(cert_path)
-        .status();
-
-    match status {
-        Ok(status) if status.success() => Ok(()),
-        Ok(status) => {
-            eprintln!(
-                "failed to add certificate to macOS keychain (code {}), continuing",
-                status
-            );
-            Ok(())
-        }
-        Err(e) => {
-            eprintln!("failed to execute security tool: {e}");
-            Ok(())
-        }
-    }
-}
-
-// Windows can wait indefinitely for the user to answer its certificate prompt.
-#[cfg(any(target_os = "windows", test))]
-fn request_windows_trust(request: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+// A native trust prompt can remain open for the entire wallet session.
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+fn request_platform_trust(request: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
     std::thread::Builder::new()
         .name("wallet-localhost-trust".into())
         .spawn(request)
@@ -337,9 +295,54 @@ fn command_exists(command: &str) -> bool {
 }
 
 #[cfg(test)]
-mod windows_trust_tests {
-    use super::request_windows_trust;
+mod tests {
+    use super::*;
+    use rustls::{ClientConfig, ClientConnection, RootCertStore, ServerConnection, ServerName};
     use std::{sync::mpsc, thread, time::Duration};
+
+    #[test]
+    fn localhost_https_requires_trust_in_the_certificate_sent_for_consent() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = CertPaths {
+            cert_path: temp.path().join(CERT_FILE),
+            key_path: temp.path().join(KEY_FILE),
+            cert_der_path: temp.path().join(CERT_DER_FILE),
+        };
+        generate_certificate(&paths).unwrap();
+        // Existing installations can have a DER export different from the PEM
+        // leaf used for HTTPS. A macOS trust decision must refer to the latter.
+        fs::write(&paths.cert_der_path, b"unused export").unwrap();
+        let (config, leaf) = load_rustls_config(&paths).unwrap();
+        let client_handshake = |roots: RootCertStore| {
+            let client = ClientConfig::builder()
+                .with_safe_defaults()
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            let mut client =
+                ClientConnection::new(Arc::new(client), ServerName::try_from("localhost").unwrap())
+                    .unwrap();
+            let mut server = ServerConnection::new(config.clone()).unwrap();
+            let mut hello = Vec::new();
+            client.write_tls(&mut hello).unwrap();
+            server.read_tls(&mut hello.as_slice()).unwrap();
+            server.process_new_packets().unwrap();
+            let mut reply = Vec::new();
+            server.write_tls(&mut reply).unwrap();
+            client.read_tls(&mut reply.as_slice()).unwrap();
+            client.process_new_packets()?;
+            Ok::<_, rustls::Error>(client.peer_certificates().unwrap()[0].clone())
+        };
+        assert!(matches!(
+            client_handshake(RootCertStore::empty()),
+            Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::UnknownIssuer
+            ))
+        ));
+        let mut roots = RootCertStore::empty();
+        let approved_leaf = RustlsCertificate(leaf);
+        roots.add(&approved_leaf).unwrap();
+        assert_eq!(client_handshake(roots).unwrap(), approved_leaf);
+    }
 
     #[test]
     fn startup_returns_before_certificate_consent_is_answered() {
@@ -348,7 +351,7 @@ mod windows_trust_tests {
         let (startup_returned, returned) = mpsc::channel();
         let (worker_finished, finished) = mpsc::channel();
         let caller = thread::spawn(move || {
-            request_windows_trust(move || {
+            request_platform_trust(move || {
                 prompt_started.send(()).unwrap();
                 wait_for_answer.recv().unwrap();
                 worker_finished.send(()).unwrap();
@@ -366,6 +369,6 @@ mod windows_trust_tests {
             .recv_timeout(timeout)
             .expect("trust request finished");
         caller.join().unwrap();
-        before_consent.expect("wallet startup must return while Windows waits for consent");
+        before_consent.expect("wallet startup must return while system consent is pending");
     }
 }

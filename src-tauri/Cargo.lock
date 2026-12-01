@@ -4779,6 +4779,8 @@ dependencies = [
  "reqwest 0.11.27",
  "rustls 0.21.12",
  "rustls-pemfile",
+ "security-framework",
+ "security-framework-sys",
  "serde",
  "serde_json",
  "tauri",
