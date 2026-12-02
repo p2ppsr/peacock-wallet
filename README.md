@@ -70,6 +70,9 @@ original saved transaction through its relay. **Check wallet record** looks up
 the original transaction if the wallet did not return a complete receipt.
 The Send form shows what the recipient gets. Wallet service and network fees
 can increase the debit.
+App history shows the wallet change and the available wallet records. An
+incomplete wallet record reports the network fee as unavailable. TerraTestNet
+amounts use test sats throughout the wallet amount displays.
 
 Developers can seed the initial profile with `VITE_WALLET_ENVIRONMENT`; a user's saved
 selection takes precedence on later starts:

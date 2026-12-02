@@ -28,7 +28,6 @@ import RecentActions from '../../../components/RecentActions'
 import AccessAtAGlance from '../../../components/AccessAtAGlance'
 import fetchAndCacheAppData from '../../../utils/fetchAndCacheAppData'
 import { openUrl } from '../../../utils/openUrl'
-import { walletActionFee } from '../../../utils/walletActionFee'
 
 /* ------------------------------------------------------------------
  *  Constants & helpers
@@ -77,10 +76,9 @@ const getCachedAppPage = (domain: string) => {
 /** Transform raw actions for UI */
 interface TransformedWalletAction extends WalletAction {
   amount: number
-  fees?: number
 }
 const transformActions = (actions: WalletAction[]): TransformedWalletAction[] =>
-  actions.map(action => ({ ...action, amount: action.satoshis, fees: walletActionFee(action) }))
+  actions.map(action => ({ ...action, amount: action.satoshis }))
 
 /* ------------------------------------------------------------------
  *  Router state
