@@ -1,8 +1,13 @@
 name: Sign QA-approved Peacock Windows installers
-run-name: Sign Peacock unsigned artifact ${{ inputs.unsigned_id }} from stage ${{ inputs.stage_run }}
+run-name: ${{ inputs.inspect_oidc && 'Inspect Peacock Wallet signing identity' || format('Sign Peacock unsigned artifact {0} from stage {1}', inputs.unsigned_id, inputs.stage_run) }}
 on:
   workflow_dispatch:
     inputs:
+      inspect_oidc:
+        description: Read the exact GitHub OIDC subject without signing
+        required: false
+        default: false
+        type: boolean
       stage_run: {description: Successful stage workflow run ID, required: true, type: string}
       unsigned_id: {description: Reviewed unsigned artifact ID, required: true, type: string}
       unsigned_digest: {description: Reviewed unsigned artifact ZIP SHA-256, required: true, type: string}
@@ -15,7 +20,7 @@ concurrency:
 jobs:
   sign:
     name: Sign windows-signed
-    if: github.repository == 'p2ppsr/peacock-wallet' && github.ref == 'refs/heads/master'
+    if: github.repository == 'p2ppsr/peacock-wallet' && github.ref == 'refs/heads/master' && (inputs.inspect_oidc == false || (github.actor_id == '23272461' && github.triggering_actor == 'ty-everett'))
     runs-on: windows-2022
     timeout-minutes: 45
     environment: windows-signing
@@ -30,10 +35,34 @@ jobs:
       UNSIGNED_DIGEST: ${{ inputs.unsigned_digest }}
       AZURE_ARTIFACT_SIGNING_PROFILE_EKU: ${{ secrets.AZURE_ARTIFACT_SIGNING_PROFILE_EKU }}
     steps:
+      - name: Read the subject without disclosing the token
+        if: inputs.inspect_oidc
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          const url = new URL(process.env.ACTIONS_ID_TOKEN_REQUEST_URL)
+          url.searchParams.set('audience', 'api://AzureADTokenExchange')
+          const response = await fetch(url, {
+            headers: { Authorization: 'Bearer ' + process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN }
+          })
+          if (!response.ok) throw new Error('GitHub OIDC request failed: ' + response.status)
+          const { value } = await response.json()
+          const claims = JSON.parse(Buffer.from(value.split('.')[1], 'base64url').toString())
+          if (claims.workflow_ref !== process.env.GITHUB_WORKFLOW_REF ||
+              claims.ref !== process.env.GITHUB_REF ||
+              claims.actor_id !== process.env.GITHUB_ACTOR_ID ||
+              claims.event_name !== 'workflow_dispatch' ||
+              typeof claims.sub !== 'string' || !/^[a-zA-Z0-9_.:/@%\-]{1,600}$/.test(claims.sub)) {
+            throw new Error('GitHub returned an unexpected signing workflow identity')
+          }
+          console.log('GitHub OIDC subject: ' + claims.sub)
+          JS
       - uses: actions/checkout@v4
+        if: inputs.inspect_oidc == false
         with:
           persist-credentials: false
       - name: Resolve exact staged source on the default branch
+        if: inputs.inspect_oidc == false
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -48,22 +77,27 @@ jobs:
           git restore --source="$source_sha" -- package.json package-lock.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock src-tauri/app.user.wallet.metainfo.xml binaries-site/frontend public/app-icon.svg screen.png
           echo "RELEASE_SOURCE=$source_sha" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v4
+        if: inputs.inspect_oidc == false
         with:
           node-version: 24.22.1
       - uses: ./.github/actions/setup-age
+        if: inputs.inspect_oidc == false
       - name: Verify approved source, archive and both unsigned installers
+        if: inputs.inspect_oidc == false
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           CANDIDATE_IDENTITY: ${{ secrets.RELEASE_CANDIDATE_AGE_IDENTITY }}
         run: python scripts/release/candidate.py fetch windows-unsigned unsigned --run "$STAGE_RUN" --id "$UNSIGNED_ID" --digest "$UNSIGNED_DIGEST"
       - name: Check for an already signed candidate
+        if: inputs.inspect_oidc == false
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           RECONCILED_RUNS: ${{ inputs.reconciled_runs }}
         run: python scripts/release/candidate.py check-unsigned "$STAGE_RUN" "$UNSIGNED_ID" "$RECONCILED_RUNS"
       - name: Validate signing configuration
+        if: inputs.inspect_oidc == false
         env:
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
@@ -73,6 +107,7 @@ jobs:
           AZURE_ARTIFACT_SIGNING_PROFILE: ${{ secrets.AZURE_ARTIFACT_SIGNING_PROFILE }}
         run: node scripts/release/verify-profile.mjs --check-config
       - name: Verify both inputs have no previous signature
+        if: inputs.inspect_oidc == false
         shell: pwsh
         run: |
           foreach ($installer in Get-ChildItem unsigned -File) {
@@ -81,7 +116,9 @@ jobs:
             }
           }
       - run: npm ci --ignore-scripts
+        if: inputs.inspect_oidc == false
       - name: Install pinned independent updater verifier
+        if: inputs.inspect_oidc == false
         shell: pwsh
         run: |
           $zip = Join-Path $env:RUNNER_TEMP minisign.zip
@@ -93,12 +130,14 @@ jobs:
           Expand-Archive -LiteralPath $zip -DestinationPath $dest
           (Join-Path $dest 'minisign-win64\x86_64') | Out-File $env:GITHUB_PATH -Append -Encoding utf8
       - name: Authenticate with protected GitHub OIDC
+        if: inputs.inspect_oidc == false
         uses: Azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       - name: Authenticode sign approved MSI and NSIS
+        if: inputs.inspect_oidc == false
         uses: Azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
         with:
           endpoint: ${{ secrets.AZURE_ARTIFACT_SIGNING_ENDPOINT }}
@@ -114,9 +153,11 @@ jobs:
           exclude-azure-cli-credential: 'false'
           correlation-id: peacock-${{ github.run_id }}
       - name: Verify Windows trust, publisher, timestamp and profile
+        if: inputs.inspect_oidc == false
         shell: pwsh
         run: ./scripts/release/verify-windows.ps1 -InstallerDirectory unsigned
       - name: Verify both signed installers still launch the wallet
+        if: inputs.inspect_oidc == false
         shell: pwsh
         run: |
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
@@ -125,6 +166,7 @@ jobs:
             ./scripts/release/smoke-windows.ps1 -Installer $installer.FullName -Version $version -ExpectedSha256 $hash -SigningState signed
           }
       - name: Sign updater payloads after Authenticode and seal reviewed bytes
+        if: inputs.inspect_oidc == false
         shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -139,6 +181,7 @@ jobs:
           node scripts/verify-updater-artifacts.mjs --frontend release-uploads --tauri-config src-tauri/tauri.conf.json
           python scripts/release/candidate.py seal windows-signed release-uploads --unsigned "$STAGE_RUN" "$UNSIGNED_ID" "$UNSIGNED_DIGEST"
       - uses: actions/upload-artifact@v4
+        if: inputs.inspect_oidc == false
         id: upload
         with:
           name: candidate-windows-signed
@@ -147,6 +190,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
       - name: Identify the final signed candidate
+        if: inputs.inspect_oidc == false
         shell: bash
         env:
           ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
