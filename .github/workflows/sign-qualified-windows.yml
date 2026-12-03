@@ -8,6 +8,11 @@ on:
         required: false
         default: false
         type: boolean
+      verify_azure:
+        description: In inspect mode, verify Azure token exchange without signing
+        required: false
+        default: false
+        type: boolean
       stage_run: {description: Successful stage workflow run ID, required: true, type: string}
       unsigned_id: {description: Reviewed unsigned artifact ID, required: true, type: string}
       unsigned_digest: {description: Reviewed unsigned artifact ZIP SHA-256, required: true, type: string}
@@ -130,12 +135,16 @@ jobs:
           Expand-Archive -LiteralPath $zip -DestinationPath $dest
           (Join-Path $dest 'minisign-win64\x86_64') | Out-File $env:GITHUB_PATH -Append -Encoding utf8
       - name: Authenticate with protected GitHub OIDC
-        if: inputs.inspect_oidc == false
+        if: inputs.inspect_oidc == false || inputs.verify_azure
         uses: Azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Verify Azure issues an Artifact Signing access token
+        if: inputs.inspect_oidc && inputs.verify_azure
+        shell: bash
+        run: az account get-access-token --scope https://codesigning.azure.net/.default --output none --only-show-errors
       - name: Authenticode sign approved MSI and NSIS
         if: inputs.inspect_oidc == false
         uses: Azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
