@@ -1,8 +1,9 @@
 import { LockingScript, P2PKH, PrivateKey, Transaction, UnlockingScript, type WalletInterface } from '@bsv/sdk'
 import { PeerPayClient } from '@bsv/message-box-client'
+import { Wallet } from '@bsv/wallet-toolbox-client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { isSavedPaymentStorageKey, prepareWalletEnvironmentSwitch, resolveWalletEnvironment } from '../../../config'
-import { checkSavedPayment, deliverSavedPayment, listSavedPayments, sendSavedPayment, type ActivePaymentWallet } from './savedPayments'
+import { checkSavedPayment, deliverSavedPayment, listSavedPayments, SavedPaymentNotSent, sendSavedPayment, type ActivePaymentWallet } from './savedPayments'
 
 const id = '11111111-0000-4000-8000-000000000000'
 const second = '22222222-0000-4000-8000-000000000000'
@@ -42,7 +43,75 @@ function fixture() {
 
 afterEach(() => vi.restoreAllMocks())
 
+function quoteFixture(commissionPurpose = 'service-charge') {
+  const base = fixture()
+  const reference = 'cGVhY29jaw=='
+  const pendingSignActions: Wallet['pendingSignActions'] = {}
+  const abortAction = vi.fn(async () => ({ aborted: true }))
+  Object.setPrototypeOf(base.wallet, Wallet.prototype)
+  Object.assign(base.wallet, { pendingSignActions, abortAction })
+  base.wallet.createAction.mockImplementation(async args => {
+    const tx = Transaction.fromAtomicBEEF(base.token.transaction)
+    tx.outputs[0].lockingScript = LockingScript.fromHex(args.outputs[0].lockingScript)
+    tx.addOutput({ satoshis: 10, lockingScript: LockingScript.fromHex('51') })
+    tx.addOutput({ satoshis: 14, lockingScript: LockingScript.fromHex('51'), change: true })
+    pendingSignActions[reference] = { reference, tx, amount: 36,
+      dcr: { outputs: [{ vout: 1, providedBy: 'storage', purpose: commissionPurpose, satoshis: 10 }] }
+    } as Wallet['pendingSignActions'][string]
+    return { signableTransaction: { reference, tx: tx.toAtomicBEEF() } }
+  })
+  base.wallet.signAction.mockImplementation(async () => ({ tx: pendingSignActions[reference].tx.toAtomicBEEF() }))
+  const review = vi.fn<NonNullable<ActivePaymentWallet['reviewExactCost']>>(async () => true)
+  const run = () => sendSavedPayment({ ...base.active, reviewExactCost: review }, base.store, recipient, amount, id, undefined, base.relay)
+  return { ...base, reference, pendingSignActions, abortAction, review, run }
+}
+
 describe('saved PeerPay transfers', () => {
+  it.each(['service-charge', 'storage-commission'])('reviews %s before signing the labelled action and delivers one token', async purpose => {
+    const { run, review, wallet, relay, reference } = quoteFixture(purpose)
+    let approve: (value: boolean) => void
+    review.mockImplementation(() => new Promise(resolve => { approve = resolve }))
+    const send = run()
+    await vi.waitFor(() => expect(review).toHaveBeenCalledExactlyOnceWith({ recipientAmount: 25, total: 36, networkFee: 1, storageFee: 10 }))
+    expect(wallet.signAction).not.toHaveBeenCalled()
+    expect(wallet.createAction).toHaveBeenCalledWith(expect.objectContaining({ labels: ['peerpay', `peacock send ${id}`] }), 'wallet.internal')
+    approve(true)
+    await send
+    expect(wallet.signAction).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ reference }), 'wallet.internal')
+    expect(relay.sendMessage).toHaveBeenCalledOnce()
+  })
+
+  it('releases only its pending reference and clears the original saved intent on cancel', async () => {
+    const { run, review, wallet, relay, abortAction, active, store, reference } = quoteFixture()
+    review.mockResolvedValueOnce(false)
+    await expect(run()).rejects.toMatchObject({ cancelled: true })
+    expect(wallet.signAction).not.toHaveBeenCalled()
+    expect(relay.sendMessage).not.toHaveBeenCalled()
+    expect(abortAction).toHaveBeenCalledExactlyOnceWith({ reference }, 'wallet.internal')
+    expect(listSavedPayments(store, active.sender, active.chain)).toEqual([])
+  })
+
+  it('keeps an unknown release in the journal and sends nothing', async () => {
+    const { run, review, wallet, relay, abortAction, active, store } = quoteFixture()
+    review.mockResolvedValueOnce(false)
+    abortAction.mockResolvedValueOnce({ aborted: false })
+    await expect(run()).rejects.not.toBeInstanceOf(SavedPaymentNotSent)
+    expect(wallet.signAction).not.toHaveBeenCalled()
+    expect(relay.sendMessage).not.toHaveBeenCalled()
+    expect(listSavedPayments(store, active.sender, active.chain)[0].state).toBe('creating')
+  })
+
+  it('declines a changed plan before signing', async () => {
+    const { run, review, wallet, abortAction, pendingSignActions, reference } = quoteFixture()
+    review.mockImplementationOnce(async () => {
+      pendingSignActions[reference].amount += 1
+      return true
+    })
+    await expect(run()).rejects.toMatchObject({ cancelled: false })
+    expect(wallet.signAction).not.toHaveBeenCalled()
+    expect(abortAction).toHaveBeenCalledOnce()
+  })
+
   it('runs the installed PeerPay token builder with one labelled action and its matching signature', async () => {
     const { active, store, relay, token, wallet } = fixture()
     const reference = 'cGVhY29jaw=='

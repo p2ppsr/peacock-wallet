@@ -32,14 +32,22 @@ export function usePaymentReview(details: PaymentDetails, onChange: (message: st
       onChange(changed)
     }
   }, [details, review, onChange])
+  const assertReview = (expected: PaymentDetails | null) => {
+    if (!expected || approved.current !== expected || !latest.current || !samePayment(expected, latest.current)) throw new Error(changed)
+  }
   return {
     confirmOpen: review !== null && samePayment(review, details),
     setConfirmOpen(open: boolean) {
       approved.current = open ? details : null
       setReview(approved.current)
     },
+    beginReview() {
+      approved.current = details
+      setReview(details)
+      return () => assertReview(details)
+    },
     assertCurrent() {
-      if (!review || approved.current !== review || !latest.current || !samePayment(review, latest.current)) throw new Error(changed)
+      assertReview(review)
     }
   }
 }
