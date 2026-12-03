@@ -30,7 +30,6 @@ interface ActionProps {
   amount: string | number;
   inputs: WalletActionInput[];
   outputs: WalletActionOutput[];
-  fees?: string | number;
   onClick?: () => void;
   isExpanded?: boolean;
 }
@@ -41,7 +40,6 @@ const Action: FC<ActionProps> = ({
   amount,
   inputs,
   outputs,
-  fees,
   onClick,
   isExpanded,
 }) => {
@@ -141,8 +139,6 @@ const Action: FC<ActionProps> = ({
 
   const [firstLine, secondLine] = splitString(txid, 32);
 
-  const totalInputAmount = inputs?.reduce((sum, input) => sum + Number(input.sourceSatoshis), 0) || 0;
-  const totalOutputAmount = outputs?.reduce((sum, output) => sum + Number(output.satoshis), 0) || 0;
 
   return (
     <Accordion expanded={expanded} onChange={handleExpand}>
@@ -220,85 +216,10 @@ const Action: FC<ActionProps> = ({
             </Box>
           </Paper>
 
-          {/* Transaction Summary */}
           <Paper elevation={0} sx={styles.detailCard}>
-            <Box sx={styles.sectionTitle}>
-              <Typography variant="h6">Transaction Summary</Typography>
-            </Box>
-            <Box sx={{ 
-              display: 'grid', 
-              gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr 1fr' }, 
-              gap: 2 
-            }}>
-              <Box sx={{
-                p: 2,
-                bgcolor: 'background.paper',
-                border: '1px solid',
-                borderColor: 'divider',
-                borderRadius: 1,
-                textAlign: 'center'
-              }}>
-                <Typography variant="body2" color="textSecondary" sx={{ mb: 1 }}>
-                  Total Input
-                </Typography>
-                <Typography 
-                  variant="h6" 
-                  sx={{ 
-                    fontFamily: 'monospace',
-                    fontWeight: 600,
-                    color: 'success.main'
-                  }}
-                >
-                  <AmountDisplay>{totalInputAmount}</AmountDisplay>
-                </Typography>
-              </Box>
-              
-              <Box sx={{
-                p: 2,
-                bgcolor: 'background.paper',
-                border: '1px solid',
-                borderColor: 'divider',
-                borderRadius: 1,
-                textAlign: 'center'
-              }}>
-                <Typography variant="body2" color="textSecondary" sx={{ mb: 1 }}>
-                  Total Output
-                </Typography>
-                <Typography 
-                  variant="h6" 
-                  sx={{ 
-                    fontFamily: 'monospace',
-                    fontWeight: 600,
-                    color: 'primary.main'
-                  }}
-                >
-                  <AmountDisplay>{totalOutputAmount}</AmountDisplay>
-                </Typography>
-              </Box>
-              
-              <Box sx={{
-                p: 2,
-                bgcolor: 'background.paper',
-                border: '1px solid',
-                borderColor: 'divider',
-                borderRadius: 1,
-                textAlign: 'center'
-              }}>
-                <Typography variant="body2" color="textSecondary" sx={{ mb: 1 }}>
-                  Network Fees
-                </Typography>
-                <Typography 
-                  variant="h6" 
-                  sx={{ 
-                    fontFamily: 'monospace',
-                    fontWeight: 600,
-                    color: 'warning.main'
-                  }}
-                >
-                  {fees == null ? 'Unavailable' : <AmountDisplay>{fees}</AmountDisplay>}
-                </Typography>
-              </Box>
-            </Box>
+            <Typography variant="subtitle1">Wallet change</Typography>
+            <Typography component="div" variant="h6"><AmountDisplay showPlus>{amount}</AmountDisplay></Typography>
+            <Typography variant="body2" color="text.secondary">Network fee unavailable from this wallet record.</Typography>
           </Paper>
 
           {/* Inputs Section */}
