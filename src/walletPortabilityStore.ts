@@ -1,3 +1,4 @@
+import { assertWalletDatabaseSchema } from './walletStorageIdb';
 import { reviewArchiveBalance, type ArchiveBalanceReview } from './archiveAvailableBalance';
 import { validateListOutputsArgs } from '@bsv/sdk/wallet/validationHelpers';
 import { captureIdbArchive, restoreIdbArchive } from './walletPortabilityIdb';
@@ -113,11 +114,15 @@ class ArchiveStorage extends StorageIdb {
     if (!this.db) {
       this.db = await openDB(this.dbName, undefined, {
         upgrade(_db, _old, _new, transaction) {
+          void transaction.done.catch(() => {});
           transaction.abort();
         },
       });
-      this._settings = (await this.db.getAll('settings'))[0];
-      if (!this._settings || this.db.version !== 6) {
+      try {
+        assertWalletDatabaseSchema(this.db);
+        this._settings = (await this.db.getAll('settings'))[0];
+        if (!this._settings) throw new PortabilityError('unsupported');
+      } catch {
         this.db.close();
         this.db = undefined;
         throw new PortabilityError('unsupported');

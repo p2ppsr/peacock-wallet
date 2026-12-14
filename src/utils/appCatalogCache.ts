@@ -1,5 +1,5 @@
 import { AppCatalog as AppCatalogAPI } from 'metanet-apps'
-import type { PublishedApp } from 'metanet-apps/src/types'
+import type { PublishedApp } from 'metanet-apps'
 
 // Cache settings aligned with App Catalog page
 export const CACHE_KEY = 'app_catalog_cache_v1'

@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { checkAzureSigningLeaf, checkProfileOid } from './verify-profile.mjs'
 import { targets, verifyTarget } from './targets.mjs'
 
-const company = 'Peer to Peer Privacy Systems Research, LLC'
+const company = 'Peer to Peer Privacy Systems Research LLC'
 const code = '1.3.6.1.5.5.7.3.3'
 const trust = '1.3.6.1.4.1.311.97.1.0'
 const fixtureProfile = '1.3.6.1.4.1.311.97.123.456.789.777'
@@ -21,6 +21,7 @@ test('rotating leaf requires the verified organization, public trust, and the di
     assert.throws(() => checkAzureSigningLeaf(cert(usages), fixtureProfile))
   }
   assert.throws(() => checkAzureSigningLeaf(cert(undefined, 'Another Publisher'), fixtureProfile))
+  assert.throws(() => checkAzureSigningLeaf(cert(undefined, 'Peer to Peer Privacy Systems Research, LLC'), fixtureProfile), /publisher/)
   assert.throws(() => checkAzureSigningLeaf({ ...cert(), ca: true }, fixtureProfile))
 })
 test('the generic and native format targets accept only their own Peacock updater', () => {
