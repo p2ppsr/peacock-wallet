@@ -2,7 +2,7 @@ import { X509Certificate } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 
-const publisher = 'Peer to Peer Privacy Systems Research, LLC'
+const publisher = 'Peer to Peer Privacy Systems Research LLC'
 const publicTrust = '1.3.6.1.4.1.311.97.1.0'
 const codeSigning = '1.3.6.1.5.5.7.3.3'
 const lifetimeSigning = '1.3.6.1.4.1.311.10.3.13'

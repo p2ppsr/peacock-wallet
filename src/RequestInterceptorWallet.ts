@@ -1,5 +1,5 @@
 import { isAppPaused } from './deviceAppAccess';
-import { notifyWalletBalanceUpdated } from './walletBalanceEvents';
+import { notifyWalletActivityCommitted, notifyWalletBalanceUpdated } from './walletBalanceEvents';
 import {
   WalletInterface,
   OriginatorDomainNameStringUnder250Bytes,
@@ -190,14 +190,22 @@ export class RequestInterceptorWallet implements WalletInterface {
     args: CreateActionArgs,
     originator?: OriginatorDomainNameStringUnder250Bytes
   ): Promise<CreateActionResult> {
-    return this.passthrough(this.underlying.createAction, args, originator).finally(notifyWalletBalanceUpdated);
+    return this.passthrough(this.underlying.createAction, args, originator).then(result => {
+      const committed = result.txid && !result.signableTransaction && !args.options?.noSend
+      if (committed || result.sendWithResults?.some(item => item.status !== 'failed')) notifyWalletActivityCommitted()
+      return result
+    }).finally(notifyWalletBalanceUpdated);
   }
 
   async signAction(
     args: SignActionArgs,
     originator?: OriginatorDomainNameStringUnder250Bytes
   ): Promise<SignActionResult> {
-    return this.passthrough(this.underlying.signAction, args, originator).finally(notifyWalletBalanceUpdated);
+    return this.passthrough(this.underlying.signAction, args, originator).then(result => {
+      const committed = result.txid && !args.options?.noSend
+      if (committed || result.sendWithResults?.some(item => item.status !== 'failed')) notifyWalletActivityCommitted()
+      return result
+    }).finally(notifyWalletBalanceUpdated);
   }
 
   async abortAction(
@@ -218,7 +226,10 @@ export class RequestInterceptorWallet implements WalletInterface {
     args: InternalizeActionArgs,
     originator?: OriginatorDomainNameStringUnder250Bytes
   ): Promise<InternalizeActionResult> {
-    return this.passthrough(this.underlying.internalizeAction, args, originator).finally(notifyWalletBalanceUpdated);
+    return this.passthrough(this.underlying.internalizeAction, args, originator).then(result => {
+      if (result.accepted) notifyWalletActivityCommitted()
+      return result
+    }).finally(notifyWalletBalanceUpdated);
   }
 
   async listOutputs(
