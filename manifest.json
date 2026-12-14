@@ -1,22 +1,30 @@
 {
   "platforms": {
     "linux-x86_64": {
-      "url": "https://github.com/p2ppsr/peacock-wallet/releases/download/v0.9.9/user-wallet-updater-linux-x86_64.AppImage",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTMVJmMW9RTDBINWp2YzlzazNUcDdkZGhXckZkOGdteDR0K3UxZTZNUTN2U0Y0K2xya0l3WFVKbGlyOTRJRW9QS3pqTHdZVENMZXFSTHFrdmtGSE1WV0NzbTJnQW1VdWdBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzkxMzMwMzU0CWZpbGU6UGVhY29jayBXYWxsZXRfMC45LjlfYW1kNjQuQXBwSW1hZ2UKYmt0SzJQWGM3cXRncG9LTzJQczkzeEZiM3A2TXhSOHVZSG8yV1hSaCs2Zjg3enU0dWNXdDdHbm1hMktIYlNmT1FoRFJNekhlaEgvZ0dmc3BWSEtRQnc9PQo="
+      "url": "https://github.com/p2ppsr/peacock-wallet/releases/download/v0.9.10/user-wallet-updater-linux-x86_64.AppImage",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTMVJmMW9RTDBINWx6T3VSZzZGc3lpVWhlcEc3QVFWM2ZsYXJrNlVPVW9BS2ZPRmVMZFpMNXFmSktyaUZTaGZvWDZWUTc2OXQ4OThIalJqUXVadzZLbENWWFZsTHVCdHdnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Mjc4MDU0CWZpbGU6UGVhY29jayBXYWxsZXRfMC45LjEwX2FtZDY0LkFwcEltYWdlCmoxbVh4aExtUFdXbWVwK2FqZTNIV0xuK0JkaVIySkV0bks2cWRUM2NQVFhiSzVUM0RNMGt6ZEFIbzFTTElqd2tyMTlqNU1DTW5KU1g4bGk1akUwUkRBPT0K"
     },
     "darwin-aarch64": {
-      "url": "https://github.com/p2ppsr/peacock-wallet/releases/download/v0.9.9/user-wallet-updater-darwin-aarch64.tar.gz",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTMVJmMW9RTDBINWlqbjEwVjVKVkdSOVNkNksrMXBpclNDQmtnNHNsd0lFOGoyODhWZm1QRlNQalNRZUlZRGY3S1pjL2pJV0xtaTBVcS81UE9FMzFJd2pYenFtN3JzTUFvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzkxMzMxNjA0CWZpbGU6UGVhY29jayBXYWxsZXQuYXBwLnRhci5nego0VjR4b2VERHBnSmtSVW9pRUR2UEh5ZG9JUEt2R0hwRWxpWVRxRndSZ2Y0czcvUXBlYjEwOHdKb2R0VFZuZ0RFOHFwSEQwUXExdlZyOFo1MnVIeXJBZz09Cg=="
+      "url": "https://github.com/p2ppsr/peacock-wallet/releases/download/v0.9.10/user-wallet-updater-darwin-aarch64.tar.gz",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTMVJmMW9RTDBINXNibmNtOXlKOTJ2V2xoNEk0a1ozNEhJQUJkYTRoUU9nNnljMjRKd2RacEkwdzIxb3Q2dmJ3dmZIaVppZ0tYaXpCakIyNkhpenUyVUJ2cmQzREVSL2dvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Mjc3NzMxCWZpbGU6UGVhY29jayBXYWxsZXQuYXBwLnRhci5negpXbmN3cFV2TFZMeGxRc0pBcnlJWUhIVzEvbzB3TDB2QXNtYWFFdXFsNi9ibjRLVmZJM1VwYS9yck12c2NkVGVGWWk2MmJEbzJERzZiZEhsb2d6MHVDZz09Cg=="
     },
     "darwin-x86_64": {
-      "url": "https://github.com/p2ppsr/peacock-wallet/releases/download/v0.9.9/user-wallet-updater-darwin-x86_64.tar.gz",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTMVJmMW9RTDBINXFRK1ZTMmtkZTR4dDRsbHNkSHBKdkNKSHU2cmJmZUpGSlVVSnkwOW5sNThOMHR5Nk5pTkErcExsMFVIZXdHMzdlMWovbkZJT0cvMDY5dTlidzd2QVFvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzkxMzMxNTQ0CWZpbGU6UGVhY29jayBXYWxsZXQuYXBwLnRhci5nego1MG5VTWJLTCtsd2c0K053N3BSTFluUFVBMEszY0pxWDNGV21Eck0wRjFCQjVrTnE3UE1HY0pqVnk4aVBnRitxNHRIdHAyVmwrNENxT2Z6U3FwSUpEUT09Cg=="
+      "url": "https://github.com/p2ppsr/peacock-wallet/releases/download/v0.9.10/user-wallet-updater-darwin-x86_64.tar.gz",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTMVJmMW9RTDBINWhZcEMwM09HNFQrSVFKRkl3cXBtUlBMcGFZTFdPSURXcUFXdURMSXIxL3ZZdnU2MmdVZkFRbnJ1YzZFSFVBNThuczVaWWwrY29tanpQYXhqd01ZWkFjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3Mjc3Njg5CWZpbGU6UGVhY29jayBXYWxsZXQuYXBwLnRhci5negpqSnl3dkZGMWJjMTNlLzVQOVR0YzAxVFQwdmFQdUpUZ09NUnl5RDBRa3NHellma3o5cUhXYVl6TTVCSk9uUnZxL1pmNWdYUXN4Z3BLaUEwU3ROWG5BUT09Cg=="
     },
     "windows-x86_64": {
-      "url": "https://github.com/p2ppsr/peacock-wallet/releases/download/v0.9.9/user-wallet-updater-windows-x86_64.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTMVJmMW9RTDBINXRPekFySnZoQ2p0RnJ5MngyODhsOUo5TndBRzc4WmZIRmFsVmMrUHlGUjZjUFJRNkR2SUpTNTBHbGs4ZHkvaDlRcEhjQzRLaWFYZGQ1QTdqbHhKWWd3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzkxMzMwMzE5CWZpbGU6UGVhY29jayBXYWxsZXRfMC45LjlfeDY0LXNldHVwLmV4ZQpqcFNHbGFOalcrTGJWcllXOEk5NnpFTzBFS2VaQXRHV2NVUE5RWnkzM0R6T0dpcmg0VnRoQkZ2YW9OZm1LOVJwdEFhODFSLzlkNEdVZXYxOHd2VDhDQT09Cg=="
+      "url": "https://github.com/p2ppsr/peacock-wallet/releases/download/v0.9.10/user-wallet-updater-windows-x86_64.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTMVJmMW9RTDBINWo4ZkVZcDBjaWQvYkRucCtCdW1lMlYybzg0TnpaUStJVEFremZwdldDa1JHOEZIbWV0aWFicEZyZ0pFaVNGMGZydHc4ajB3dmJoL1lmUEcyamJBMlE0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MjgwNjYwCWZpbGU6dXNlci13YWxsZXQtd2luZG93cy14NjQuZXhlCkdyMzJIQ3lsb3hJYmdDamx1TjRxYkxBY1VmdGNobDhaY25sQ21sVWFCU21QM1ROd0R4VUkxMjl5eExPS25CeXpwVHltMmgvNkt4RDI4M0VZMjlMY0RBPT0K"
+    },
+    "windows-x86_64-nsis": {
+      "url": "https://github.com/p2ppsr/peacock-wallet/releases/download/v0.9.10/user-wallet-updater-windows-x86_64.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTMVJmMW9RTDBINWo4ZkVZcDBjaWQvYkRucCtCdW1lMlYybzg0TnpaUStJVEFremZwdldDa1JHOEZIbWV0aWFicEZyZ0pFaVNGMGZydHc4ajB3dmJoL1lmUEcyamJBMlE0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MjgwNjYwCWZpbGU6dXNlci13YWxsZXQtd2luZG93cy14NjQuZXhlCkdyMzJIQ3lsb3hJYmdDamx1TjRxYkxBY1VmdGNobDhaY25sQ21sVWFCU21QM1ROd0R4VUkxMjl5eExPS25CeXpwVHltMmgvNkt4RDI4M0VZMjlMY0RBPT0K"
+    },
+    "windows-x86_64-msi": {
+      "url": "https://github.com/p2ppsr/peacock-wallet/releases/download/v0.9.10/user-wallet-updater-windows-x86_64.msi",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTMVJmMW9RTDBINWw4Y3prU2ZDeThrbW1PdUthT1dVLzIzQmcwblhoZTVoM2t0VmpCRW42c1MxTXJhcmNhVHpkWmJYeTlKOWxZNDFyZ1V5OTZ5bDUrOVNMc0J6dXBVTUFzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MjgwNjYxCWZpbGU6dXNlci13YWxsZXQtd2luZG93cy14NjQubXNpCnVXTncwbDNnUnJZaDRWNGFSbUFnUmp3OFJPdGRYWVA0Y0lwQkx2VkZMOTBJOTBFd084NllEcTBINHFRbTNXTzd0V29UZWkrS0ZmU0trRWczUG4zUERBPT0K"
     }
   },
-  "version": "0.9.9",
-  "pub_date": "2026-10-06T23:46:13Z"
+  "version": "0.9.10",
+  "pub_date": "2026-12-14T19:54:15Z"
 }
