@@ -11,6 +11,8 @@ type Props = {
   showPlus?: boolean,
   description?: string,
   children: ReactNode,
+  /** Use plain text inside a button so the amount cannot become a second control. */
+  readOnly?: boolean,
   showFiatAsInteger?: boolean
 }
 
@@ -27,7 +29,7 @@ type Props = {
  * Note: The component depends on the ExchangeRateContext for several pieces of data related to
  * currency preference, exchange rates, and formatting options.
  */
-const AmountDisplay: React.FC<Props> = ({ abbreviate, showPlus, description, children, showFiatAsInteger }) => {
+const AmountDisplay: React.FC<Props> = ({ abbreviate, showPlus, description, children, readOnly, showFiatAsInteger }) => {
   // State variables for the amount in satoshis and the corresponding formatted strings
   const [satoshis, setSatoshis] = useState(NaN)
   const [formattedSatoshis, setFormattedSatoshis] = useState('...')
@@ -170,6 +172,10 @@ const AmountDisplay: React.FC<Props> = ({ abbreviate, showPlus, description, chi
   );
 
   // Updated component return with direct event handling
+  if (readOnly && !settingsCurrency) {
+    return <span style={{ color }}>{isFiatPreferred ? formattedFiatAmount : formattedSatoshis}</span>
+  }
+
   if (settingsCurrency) {
     const isSelectedFiat = settingsCurrency === 'USD' || typeof fiatPerUSD?.[settingsCurrency] === 'number'
     return isSelectedFiat

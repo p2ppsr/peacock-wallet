@@ -5,10 +5,8 @@ import { notifyWalletBalanceUpdated } from '../../walletBalanceEvents'
 import { useState, useEffect, useContext, useMemo, useCallback, type ReactNode } from 'react'
 import {
   DialogContent,
-  DialogActions,
   Button,
   Typography,
-  CircularProgress,
   Box,
   List,
   ListItem,
@@ -21,6 +19,7 @@ import {
   InputAdornment
 } from '@mui/material'
 import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline'
+import { PermissionDecisionActions } from '../PermissionDecisionActions'
 import CustomDialog from '../CustomDialog'
 import { WalletContext, WalletContextValue } from '../../WalletContext'
 import { UserContext, UserContextValue } from '../../UserContext'
@@ -426,11 +425,11 @@ const GroupPermissionHandler = () => {
       fullWidth
       title={isPeerGroupedRequest ? 'Trust This Peer?' : 'App Permissions Request'}
     >
-      <DialogContent>
+      <DialogContent sx={{ flex: 'none', overflow: 'visible', px: { xs: 0, sm: 2 } }}>
         <Box sx={{ textAlign: 'center', mb: 3 }}>
           {originator && (
             <AppChip
-              size={2.5}
+              stacked
               showDomain
               label={originator}
               clickable={false}
@@ -542,6 +541,7 @@ const GroupPermissionHandler = () => {
         <Button
           onClick={() => setShowDetails(s => !s)}
           variant='text'
+          sx={{ minHeight: 44, px: 1, overflowWrap: 'normal' }}
           size='small'
           aria-label={showDetails ? 'Hide grouped permission details' : 'Show grouped permission details'}
           data-testid="group-permission-toggle-details"
@@ -701,39 +701,18 @@ const GroupPermissionHandler = () => {
           </Box>
         )}
       </DialogContent>
-      <DialogActions
-        style={{
-          justifyContent: 'space-around',
-          padding: '1em',
-          flex: 'none'
-        }}
-      >
-        <Button
-          onClick={() => void finishWithoutSaving(true)}
-          variant='outlined'
-          disabled={isGranting}
-          size='large'
-          aria-label={isPeerGroupedRequest ? 'Deny peer trust request' : 'Deny grouped app permission request'}
-          data-testid="group-permission-deny"
-          data-proofrun="group-permission-deny"
-        >
-          Deny
-        </Button>
-        <Button variant="contained" onClick={handleCancel} disabled={isGranting}>Ask for each action</Button>
-        <Button
-          variant='contained'
-          color='primary'
-          onClick={handleGrant}
-          disabled={isGranting}
-          startIcon={isGranting ? <CircularProgress size={16} color='inherit' /> : undefined}
-          size='large'
-          aria-label={isPeerGroupedRequest ? 'Trust peer' : 'Allow grouped app permissions'}
-          data-testid="group-permission-allow"
-          data-proofrun="group-permission-allow"
-        >
-          {isGranting ? 'Saving…' : 'Save selected access…'}
-        </Button>
-      </DialogActions>
+      <PermissionDecisionActions
+        id="group-permission"
+        denyLabel={isPeerGroupedRequest ? 'Don’t trust' : 'Don’t allow'}
+        allowLabel="Ask each time"
+        allowId="group-permission-ask"
+        saveLabel="Save selected access…"
+        saveId="group-permission-allow"
+        busy={isGranting}
+        onDeny={() => void finishWithoutSaving(true)}
+        onAllow={handleCancel}
+        onSave={handleGrant}
+      />
     </CustomDialog>
   )
 }

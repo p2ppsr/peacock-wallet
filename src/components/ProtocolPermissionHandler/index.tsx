@@ -1,6 +1,7 @@
 import { useSingleAccessDecision } from '../../hooks/useSingleAccessDecision'
 import { useContext, useEffect, useMemo, useState } from 'react'
-import { DialogContent, DialogActions, Button, Stack, Typography } from '@mui/material'
+import { DialogContent, Stack, Typography } from '@mui/material'
+import { PermissionDecisionActions } from '../PermissionDecisionActions'
 import CustomDialog from '../CustomDialog/index'
 import { WalletContext } from '../../WalletContext'
 import { UserContext } from '../../UserContext'
@@ -125,7 +126,7 @@ const ProtocolPermissionHandler = () => {
       icon={getPermissionTypeDoc().icon}
       onClose={handleDeny} // If the user closes via the X, treat as "deny"
     >
-      <DialogContent sx={{ pt: 0 }}>
+      <DialogContent sx={{ flex: 'none', overflow: 'visible', pt: 0, px: { xs: 0, sm: 2 } }}>
         <Stack spacing={2}>
           <PermissionHeader
             appDomain={currentPerm.originator || 'Unknown app'}
@@ -180,22 +181,13 @@ const ProtocolPermissionHandler = () => {
         </Stack>
       </DialogContent>
 
-      <DialogActions sx={{ justifyContent: 'space-between' }}>
-        <Button
-          onClick={handleDeny}
-          variant="text"
-          color="inherit"
-        >
-          No, keep blocked
-        </Button>
-        <Button disabled={granting} variant="outlined" onClick={() => void grant(true)}>Save access…</Button>
-        <Button
-          disabled={granting} onClick={() => void grant(false)}
-          variant="contained"
-          color="primary"
-          sx={{ minWidth: 140 }}
-        >Allow once</Button>
-      </DialogActions>
+      <PermissionDecisionActions
+        id="protocol-permission"
+        onDeny={handleDeny}
+        onAllow={() => void grant(false)}
+        onSave={() => void grant(true)}
+        busy={granting}
+      />
     </CustomDialog>
   )
 }

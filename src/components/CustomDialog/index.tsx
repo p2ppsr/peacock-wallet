@@ -25,6 +25,10 @@ interface CustomDialogProps extends DialogProps {
 // with no natural break points. Keep every nested flex item shrinkable and make
 // arbitrary text wrap before it can widen the dialog.
 export const overflowSafeDialogContentSx = {
+  // Let the dialog paper scroll as a whole. A long app name can otherwise
+  // consume the entire window and leave the decisions in a zero-height pane.
+  flex: '1 0 auto',
+  overflow: 'visible',
   minWidth: 0,
   maxWidth: '100%',
   overflowWrap: 'anywhere',
@@ -69,7 +73,7 @@ const CustomDialog: React.FC<CustomDialogProps> = ({
     >
       <DialogTitle sx={{ minWidth: 0, maxWidth: '100%' }}>
         <Stack direction="row" spacing={1} alignItems="center" sx={{ minWidth: 0 }}>
-          {icon} <Typography variant="h5" fontWeight="bold" sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>{title}</Typography>
+          {icon} <Typography component="span" variant="h5" fontWeight="bold" sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>{title}</Typography>
         </Stack>
       </DialogTitle>
       {description && <Box sx={{ px: 5, py: 3, minWidth: 0 }}><Typography variant="body1" color="textSecondary" sx={{ overflowWrap: 'anywhere' }}>{description}</Typography></Box>}
