@@ -5,13 +5,13 @@ type PermissionDecisionActionsProps = {
   id: string
   onDeny: () => void
   onAllow: () => void
-  onSave: () => void
+  onSave: (button: HTMLButtonElement) => void
   busy?: boolean
   denyLabel?: string
   allowLabel?: string
   allowId?: string
   saveId?: string
-  saveLabel?: string
+  saveUnavailable?: string
   note?: string
 }
 
@@ -35,7 +35,7 @@ export const permissionButton = {
 
 export function PermissionDecisionActions({
   id, onDeny, onAllow, onSave, busy, denyLabel = 'Don’t allow', allowLabel = 'Allow once',
-  allowId = `${id}-allow`, saveId = `${id}-save`, saveLabel = 'Save for future requests…', note
+  allowId = `${id}-allow`, saveId = `${id}-save`, saveUnavailable, note
 }: PermissionDecisionActionsProps) {
   return (
     <DialogActions disableSpacing aria-busy={busy || undefined} sx={{ ...permissionActionColors, display: 'block', flexShrink: 0, p: 0.5, borderTop: 'none' }}>
@@ -50,13 +50,19 @@ export function PermissionDecisionActions({
           {allowLabel}
         </Button>
       </Box>
-      <Button fullWidth variant="text" disabled={busy} onClick={onSave} sx={{
-        ...permissionButton, mt: 0.5, px: 1,
-        '&.MuiButton-text:not(.Mui-disabled)': { color: 'text.secondary', textDecoration: 'underline' }
-      }}
-        data-testid={saveId} data-proofrun={saveId}>
-        {saveLabel}
-      </Button>
+      {saveUnavailable ? (
+        <Typography role="status" variant="body2" color="text.secondary" textAlign="center" sx={{ mt: 1 }}>
+          {saveUnavailable}
+        </Typography>
+      ) : (
+        <Button fullWidth variant="text" disabled={busy} onClick={event => onSave(event.currentTarget)} sx={{
+          ...permissionButton, mt: 0.5, px: 1,
+          '&.MuiButton-text:not(.Mui-disabled)': { color: 'text.secondary', textDecoration: 'underline' }
+        }}
+          data-testid={saveId} data-proofrun={saveId}>
+          Save for future requests…
+        </Button>
+      )}
     </DialogActions>
   )
 }

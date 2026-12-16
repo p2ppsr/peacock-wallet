@@ -96,14 +96,14 @@ const CounterpartyPermissionHandler = () => {
               <CounterpartyChip counterparty={counterparty} label={counterpartyLabel || 'Counterparty'} layout="compact" clickable={false} />
             </Stack>
             <Typography variant="caption" color="text.secondary" sx={{ textAlign: 'center' }}>
-              You are about to trust this counterparty for specific Level 2 protocols when using this app.
+              This app wants to connect with the person or service shown above.
             </Typography>
           </Stack>
 
           <Divider />
 
           <Typography variant="body1" sx={{ lineHeight: 1.6 }}>
-            Select which protocol capabilities you want to allow for this person.
+            Uncheck anything you don’t want to save.
           </Typography>
 
           {Array.isArray(protocolItems) && protocolItems.length > 0 && (
@@ -163,7 +163,7 @@ const CounterpartyPermissionHandler = () => {
         denyLabel="Don’t trust"
         allowLabel="Ask each time"
         allowId="counterparty-permission-ask"
-        saveLabel="Save selected access…"
+        saveUnavailable={checkedProtocolKeys.size ? undefined : 'No permissions to save.'}
         saveId="counterparty-permission-allow"
         onDeny={handleDeny}
         onAllow={() => void handleGrant(false)}

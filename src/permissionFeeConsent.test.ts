@@ -46,6 +46,17 @@ describe('portable permission changes', () => {
     expect(operations.grantPermission).toHaveBeenCalledExactlyOnceWith({ requestID: 'limit', amount: 75 })
   })
 
+  it('reviews only the permissions being saved and cancels without a write', async () => {
+    const { manager, operations } = fixture()
+    const change = manager.grantGroupedPermission({ requestID: 'group', granted: {
+      basketAccess: [{ basket: 'articles', description: 'Saved articles' }], spendingAuthorization: { amount: 35, description: 'App limit' }
+    } })
+    expect(currentFeeDecision()).toMatchObject({ action: 'Save access', count: 2, amount: 35 })
+    currentFeeDecision()!.decide(false)
+    await expect(change).rejects.toBeInstanceOf(PermissionFeeCancelled)
+    expect(operations.grantGroupedPermission).not.toHaveBeenCalled()
+  })
+
   it('binds approval to the selected group and never retries a rejected write', async () => {
     const { manager, operations } = fixture()
     operations.grantGroupedPermission.mockRejectedValueOnce(new Error('verification unavailable'))
