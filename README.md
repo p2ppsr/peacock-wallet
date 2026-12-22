@@ -64,6 +64,10 @@ unlock screen or under **Settings → Advanced Settings → Network & services**
 profiles reloads Peacock, keeps local unlock state isolated by network, and clears cached
 wallet views plus pending app connections before the new network starts.
 
+App history shows the recorded wallet change. The available inputs and outputs
+can be incomplete, so history reports the network fee as unavailable. TerraTestNet
+amounts use test sats even when you choose a local currency.
+
 When a send is interrupted, open **Payments → Send → Saved payments** on the
 same device, with the original wallet and network. **Retry delivery** sends the
 original saved transaction through its relay. **Check wallet record** looks up

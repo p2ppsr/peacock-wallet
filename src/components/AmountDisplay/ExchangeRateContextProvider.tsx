@@ -51,7 +51,7 @@ export const ExchangeRateContextProvider: React.FC<{
   children: ReactNode
 }> = ({ children }) => {
   const [state, setState] = useState<ExchangeRateState>(defaultState)
-  const { settings } = useContext(WalletContext)
+  const { settings, network } = useContext(WalletContext)
   const settingsCurrency = useMemo(() => (settings?.currency || '').toString().toUpperCase(), [settings?.currency])
 
   // The function instances are created here and included in the state to ensure they have stable references
@@ -69,6 +69,8 @@ export const ExchangeRateContextProvider: React.FC<{
   }
 
   useEffect(() => {
+    if (network === 'teratestnet') return undefined
+    let active = true
     const tick = async () => {
       try {
         const usdPerBsv = await services.getBsvExchangeRate()
@@ -91,7 +93,7 @@ export const ExchangeRateContextProvider: React.FC<{
         const gbpPerUSD = typeof fiatPerUSD.GBP === 'number' ? fiatPerUSD.GBP : NaN
         const eurPerUSD = typeof fiatPerUSD.EUR === 'number' ? fiatPerUSD.EUR : NaN
         const satoshisPerUSD = 100000000 / usdPerBsv // satsPerBsv * bsvPerUSD => satsPerUSD
-        setState(oldState => ({
+        if (active) setState(oldState => ({
           ...oldState,
           satoshisPerUSD,
           gbpPerUSD,
@@ -112,8 +114,8 @@ export const ExchangeRateContextProvider: React.FC<{
     const timerID = setInterval(() => tick(), EXCHANGE_RATE_UPDATE_INTERVAL)
 
     // This is the cleanup function to clear the interval when the component unmounts
-    return () => clearInterval(timerID)
-  }, [settingsCurrency]) // re-evaluate when currency preference changes
+    return () => { active = false; clearInterval(timerID) }
+  }, [settingsCurrency, network])
 
   return (
     <ExchangeRateContext.Provider value={contextValue}>
