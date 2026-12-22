@@ -44,7 +44,7 @@ const Action: FC<ActionProps> = ({
   isExpanded,
 }) => {
   const [expanded, setExpanded] = useState<boolean>(isExpanded || false);
-  const [copied, setCopied] = useState<boolean>(false);
+  const [copyResult, setCopyResult] = useState<'success' | 'error'>();
   const theme = useTheme();
   const styles = useMemo(() => {
     const isDark = theme.palette.mode === 'dark';
@@ -111,25 +111,14 @@ const Action: FC<ActionProps> = ({
     }
   };
 
-  const handleCopy = () => {
-    navigator.clipboard.writeText(txid);
-    setCopied(true);
-    setTimeout(() => {
-      setCopied(false);
-    }, 2000);
-  };
-
-  const splitString = (str: string, length: number): [string, string] => {
-    if (str === undefined || str === null) {
-      str = '';
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(txid);
+      setCopyResult('success');
+    } catch {
+      setCopyResult('error');
     }
-    const firstLine = str.slice(0, length);
-    const secondLine = str.slice(length);
-    return [firstLine, secondLine];
   };
-
-  const [firstLine, secondLine] = splitString(txid, 32);
-
 
   return (
     <Accordion expanded={expanded} onChange={handleExpand}>
@@ -161,6 +150,12 @@ const Action: FC<ActionProps> = ({
       </AccordionSummary>
       <AccordionDetails>
         <Box sx={{ width: '100%' }}>
+          <Paper elevation={0} sx={styles.detailCard}>
+            <Typography variant="subtitle1">Wallet change</Typography>
+            <Typography component="div" variant="h6"><AmountDisplay showPlus>{amount}</AmountDisplay></Typography>
+            <Typography variant="body2" color="text.secondary">Network fee unavailable from this wallet record.</Typography>
+          </Paper>
+
           {/* Transaction ID Section */}
           <Paper elevation={0} sx={styles.detailCard}>
             <Box sx={styles.sectionTitle}>
@@ -170,27 +165,16 @@ const Action: FC<ActionProps> = ({
               </Tooltip>
             </Box>
             <Box sx={styles.txidContainer}>
-              <Box sx={{ flex: 1, overflow: 'hidden' }}>
-                <Box sx={{ display: 'flex', flexDirection: 'column' }}>
-                  <Box component="pre" sx={{ m: 0, fontFamily: 'inherit', fontSize: 'inherit', whiteSpace: 'pre' }}>
-                    <Box component="code" sx={styles.txid}>
-                      {firstLine}
-                    </Box>
-                  </Box>
-                  {secondLine && (
-                    <Box component="pre" sx={{ m: 0, fontFamily: 'inherit', fontSize: 'inherit', whiteSpace: 'pre' }}>
-                      <Box component="code" sx={styles.txid}>
-                        {secondLine}
-                      </Box>
-                    </Box>
-                  )}
-                </Box>
+              <Box component="code" sx={{ ...styles.txid, flex: 1, minWidth: 0 }}>
+                {txid || 'Unavailable'}
               </Box>
               <IconButton
+                aria-label="Copy transaction ID"
                 onClick={handleCopy}
-                disabled={copied}
-                size="small"
+                disabled={!txid || copyResult === 'success'}
                 sx={{
+                  minWidth: 44,
+                  minHeight: 44,
                   flexShrink: 0,
                   backgroundColor: theme.palette.mode === 'dark'
                     ? 'rgba(255, 255, 255, 0.08)'
@@ -202,15 +186,9 @@ const Action: FC<ActionProps> = ({
                   }
                 }}
               >
-                {copied ? <CheckIcon /> : <FileCopyIcon />}
+                {copyResult === 'success' ? <CheckIcon /> : <FileCopyIcon />}
               </IconButton>
             </Box>
-          </Paper>
-
-          <Paper elevation={0} sx={styles.detailCard}>
-            <Typography variant="subtitle1">Wallet change</Typography>
-            <Typography component="div" variant="h6"><AmountDisplay showPlus>{amount}</AmountDisplay></Typography>
-            <Typography variant="body2" color="text.secondary">Network fee unavailable from this wallet record.</Typography>
           </Paper>
 
           {/* Inputs Section */}
@@ -230,6 +208,9 @@ const Action: FC<ActionProps> = ({
                     sx={{
                       display: 'flex',
                       justifyContent: 'space-between',
+                      flexWrap: 'wrap',
+                      gap: 1,
+                      overflowWrap: 'anywhere',
                       alignItems: 'center',
                       p: 2,
                       bgcolor: 'background.paper',
@@ -238,7 +219,7 @@ const Action: FC<ActionProps> = ({
                       borderRadius: 1,
                     }}
                   >
-                    <Box sx={{ flex: 1, minWidth: 0 }}>
+                    <Box sx={{ flex: '1 1 8rem', minWidth: 0 }}>
                       <Typography 
                         variant="body2" 
                         color="textSecondary" 
@@ -250,7 +231,7 @@ const Action: FC<ActionProps> = ({
                         {input.inputDescription}
                       </Typography>
                     </Box>
-                    <Box sx={{ ml: 2, flexShrink: 0 }}>
+                    <Box sx={{ minWidth: 0, maxWidth: '100%' }}>
                       <Typography 
                         variant="body1" 
                         sx={{ 
@@ -288,6 +269,9 @@ const Action: FC<ActionProps> = ({
                     sx={{
                       display: 'flex',
                       justifyContent: 'space-between',
+                      flexWrap: 'wrap',
+                      gap: 1,
+                      overflowWrap: 'anywhere',
                       alignItems: 'center',
                       p: 2,
                       bgcolor: 'background.paper',
@@ -296,7 +280,7 @@ const Action: FC<ActionProps> = ({
                       borderRadius: 1,
                     }}
                   >
-                    <Box sx={{ flex: 1, minWidth: 0 }}>
+                    <Box sx={{ flex: '1 1 8rem', minWidth: 0 }}>
                       <Typography 
                         variant="body2" 
                         color="textSecondary" 
@@ -318,7 +302,7 @@ const Action: FC<ActionProps> = ({
                         {output.outputDescription}
                       </Typography>
                     </Box>
-                    <Box sx={{ ml: 2, flexShrink: 0 }}>
+                    <Box sx={{ minWidth: 0, maxWidth: '100%' }}>
                       <Typography 
                         variant="body1" 
                         sx={{ 
@@ -341,15 +325,17 @@ const Action: FC<ActionProps> = ({
         </Box>
       </AccordionDetails>
       <Snackbar
-        open={copied}
-        autoHideDuration={2000}
-        onClose={() => setCopied(false)}
+        open={Boolean(copyResult)}
+        autoHideDuration={copyResult === 'error' ? 6000 : 2000}
+        onClose={() => setCopyResult(undefined)}
         anchorOrigin={{
           vertical: 'top',
           horizontal: 'right',
         }}
       >
-        <Alert severity="success">Transaction ID copied!</Alert>
+        <Alert severity={copyResult}>
+          {copyResult === 'error' ? 'Select the transaction ID and copy it manually.' : 'Transaction ID copied.'}
+        </Alert>
       </Snackbar>
     </Accordion>
   );

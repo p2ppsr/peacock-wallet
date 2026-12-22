@@ -20,6 +20,8 @@ describe('wallet history amounts', () => {
       </WalletContext.Provider>
     </ThemeProvider>)
     const plain = markup.replace(/<style[\s\S]*?<\/style>/g, '').replace(/<\/?[^>]+>/g, ' ').replace(/\s+/g, ' ')
+    expect(markup).toContain('aria-label="Copy transaction ID"')
+    expect(plain).toContain('21'.repeat(32))
     expect(plain).toContain('+100 test sats')
     expect(plain).toContain('Network fee unavailable from this wallet record.')
     expect(plain).not.toContain('500')
