@@ -141,6 +141,7 @@ export function backupOperationTitle(
     return 'Saving your wallet backup…';
   }
   if (operation.kind === 'portable-data') return operation.cancelled ? 'Wallet data operation stopped' : operation.error ? 'Wallet data needs attention' : 'Wallet data operation finished';
+  if (operation.kind === 'set-primary' && (operation.cancelled || operation.error)) return 'Wallet location needs attention';
   if (operation.cancelled) return 'Sync stopped safely';
   if (!operation.error && operation.kind === 'cancel-setup') return 'Backup setup cancelled';
   if (operation.error) return 'Backup needs attention';

@@ -34,6 +34,21 @@ export default function BackupActivity({
     ? liveSyncDisplayProgress(operation.syncProgress, now)
     : undefined;
   const title = backupOperationTitle(operation);
+  if (operation.kind === 'set-primary') {
+    const warning = operation.error || operation.cancelled;
+    return (
+      <Alert role="status" severity={operation.busy ? 'info' : warning ? 'warning' : 'success'}>
+        <Typography fontWeight={700}>{title}</Typography>
+        <Typography variant="body2">
+          {operation.busy
+            ? 'Keep Peacock open while it syncs and checks your saved copies.'
+            : warning
+              ? 'Reconnect all your wallet locations, then try again. Keep your existing copies.'
+              : 'Your previous location is now a backup.'}
+        </Typography>
+      </Alert>
+    );
+  }
   const details = operation.progress
     .filter((event) => !event.message.startsWith(WALLET_STORAGE_SYNC_PROGRESS_PREFIX))
     .map((event) => event.message)

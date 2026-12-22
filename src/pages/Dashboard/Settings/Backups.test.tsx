@@ -44,6 +44,24 @@ const render = (data: BackupSettingsProps) =>
   );
 
 describe('backup page safety and accessible structure', () => {
+  it('gives one recovery action after interruption and avoids false sync success', () => {
+    const data = props();
+    data.storageConfig.pendingOperation = {
+      id: 'switch', kind: 'set-primary', target: { kind: 'local' }, startedAt: new Date().toISOString(),
+    };
+    data.storageOperation = { busy: true, kind: 'set-primary', progress: [], startedAt: 1 };
+    const busy = render(data);
+    expect(busy).toContain('Changing your main wallet location');
+    expect(busy).not.toContain('Stop this sync');
+    data.storageOperation = { ...data.storageOperation, busy: false, cancelled: true };
+    const stopped = render(data);
+    expect(stopped).toContain('Reopen Peacock');
+    expect(stopped).not.toContain('Sync stopped safely');
+    expect(stopped).not.toContain('Resume setup');
+    expect(stopped).not.toContain('In use');
+    expect(stopped).not.toContain('Sync now');
+  });
+
   it('offers a device copy without exposing delete or primary-switch shortcuts', () => {
     const data = props();
     const html = render(data);

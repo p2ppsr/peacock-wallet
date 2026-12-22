@@ -13,7 +13,9 @@ const MIN_FOCUS_REFRESH_MS = 5_000
  * component such as the sidebar already shows the balance).
  */
 export function useAccountBalance(enabled: boolean = true) {
-  const { managers, adminOriginator, spendingRequests, groupPermissionRequests } = useContext(WalletContext)
+  const { managers, adminOriginator, spendingRequests, groupPermissionRequests, storageOperation, storageConfig } = useContext(WalletContext)
+  const switching = storageOperation.kind === 'set-primary' && storageOperation.busy
+  const interrupted = storageConfig.pendingOperation?.kind === 'set-primary' && !switching
   const requestOpen = Boolean(spendingRequests?.length || groupPermissionRequests?.length)
   const wallet = managers?.wallet
   const requestState = useRef({ open: requestOpen })
@@ -29,7 +31,7 @@ export function useAccountBalance(enabled: boolean = true) {
   const fetchingRef = useRef(false)
 
   const refresh = useCallback(async (): Promise<void> => {
-    if (!enabled || !wallet || !adminOriginator) {
+    if (switching || interrupted || !enabled || !wallet || !adminOriginator) {
       setLoading(false)
       return
     }
@@ -63,7 +65,7 @@ export function useAccountBalance(enabled: boolean = true) {
         }
       }
     }
-  }, [enabled, wallet, adminOriginator])
+  }, [enabled, wallet, adminOriginator, switching, interrupted, managers?.storageManager])
 
   useEffect(() => {
     if (previousWalletRef.current !== wallet) {
@@ -108,10 +110,12 @@ export function useAccountBalance(enabled: boolean = true) {
   }, [requestOpen, refresh])
 
   const visibleBalance = balanceOwner === wallet ? balance : null
-  const status = loading && !requestOpen && !error
+  const status = switching || interrupted
+    ? (switching ? 'Checking wallet locations…' : 'Reopen Peacock to verify your wallet location.')
+    : loading && !requestOpen && !error
     ? 'Still checking…'
     : balanceStatus(visibleBalance, lastIdleBalance, requestOpen, Boolean(error))
-  return { balance: visibleBalance, loading, error, refresh, status }
+  return { balance: visibleBalance, loading, error, refresh, status, paused: switching || interrupted }
 }
 
 /** A storage observation can establish availability, but cannot identify a particular reservation. */

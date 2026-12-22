@@ -1,4 +1,5 @@
 import { WalletStorageIdb } from './walletStorageIdb'
+import { reconnectLocations } from './walletPrimaryChange'
 import { WALLET_ACTIVITY_COMMITTED_EVENT } from './walletBalanceEvents'
 import { InactiveWalletLocationError, requireActiveLocation } from './walletLocationError'
 import { authenticatedWalletProfile } from './authenticatedWalletProfile'
@@ -15,16 +16,13 @@ import { prepareWalletBackupSetup, validateWalletStorageCapabilities } from './w
 import { yieldWalletStorageTask } from './walletStorageScheduling'
 import {
   addBackupTarget,
-  beginWalletStorageOperation,
   clearPendingWalletStorageOperation,
   isMatchingPendingWalletStorageOperation,
   loadWalletStorageConfig,
-  makePrimaryTarget,
   markWalletStorageSynced,
   normalizeWalletStorageTarget,
   persistWalletStorageConfig,
   removeBackupTarget,
-  recoverPendingWalletStorageOperation,
   walletStorageTargetId,
   walletStorageTargetsEqual,
   type NetworkWalletStorageConfig,
@@ -37,7 +35,6 @@ import {
   buildWalletStorageProviderStatuses,
   encodeWalletStorageSyncProgress,
   parseWalletStorageSyncProgress,
-  enforceConfiguredPrimary,
   findStoreForTarget,
   getBoundedWalletStorageUploadChunk,
   summarizeWalletStorageSyncChunk,
@@ -204,6 +201,7 @@ export interface WalletContextValue {
   network: WalletEnvironment['networkPreset'];
   environment: WalletEnvironment;
   storageConfig: NetworkWalletStorageConfig
+  locationRecovery?: { url: string; onDecision: (agreed: boolean) => void }
   storageProviders: WalletStorageProviderStatus[]
   storageOperation: WalletStorageOperationState
   storageBenchmark?: WalletStorageBenchmarkResult
@@ -408,6 +406,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
   const [settingsLoaded, setSettingsLoaded] = useState(false)
   const adminOriginator = ADMIN_ORIGINATOR;
   const recentApps: any[] = []
+  const [locationRecovery, setLocationRecovery] = useState<WalletContextValue['locationRecovery']>()
   const [activeProfile, setActiveProfile] = useState<WalletProfile | null>(null)
 
   const [regionCurrencyPromptOpen, setRegionCurrencyPromptOpen] = useState(false)
@@ -1468,6 +1467,15 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
         throw new Error(`Primary wallet storage is unavailable: ${error?.message || String(error)}`)
       }
 
+      // An interrupted change needs all participants, including the target.
+      // A two-way cycle left by a previous client may be repaired only with consent.
+      const recovering = storageConfig.pendingOperation?.kind === 'set-primary' ||
+        (!storageConfig.pendingOperation && !storageManager.isActiveEnabled &&
+          storageConfig.primary.kind === 'remote' && storageConfig.backups.length === 1 &&
+          storageConfig.backups[0].kind === 'local' &&
+          storageManager.getActiveUser().activeStorage === storageConfig.localStorageIdentityKey)
+      const recoveryProviders = new Map<string, sdk.WalletStorageProvider>()
+
       // A backup outage must not take a healthy primary offline. Unavailable
       // backups remain in durable configuration and are shown as degraded until
       // a later restart/retry can attach them.
@@ -1482,7 +1490,8 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
             telemetry, target.kind === 'local'
           )
           if (target.kind === 'local') observedLocalStorageIdentityKey = backup.storageIdentityKey
-          await newManagers.storageConnections.attach(target, backup.provider, storageConfig, undefined, false, storageConfig.pendingOperation?.kind === 'set-primary')
+          if (recovering) recoveryProviders.set(walletStorageTargetId(target), backup.provider)
+          else await newManagers.storageConnections.attach(target, backup.provider, storageConfig)
         } catch (error: any) {
           const message = error?.message || String(error)
           providerErrors.set(walletStorageTargetId(target), message)
@@ -1491,6 +1500,28 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
             context: { target: walletStorageTargetId(target) }
           })
         }
+      }
+
+      if (recovering) {
+        if (providerErrors.size) throw new Error(reconnectLocations)
+        const url = storageConfig.primary.kind === 'remote' ? storageConfig.primary.url : ''
+        const previous = storageConfig.pendingOperation
+        const checked = await newManagers.storageConnections.recoverPrimary(
+          storageConfig, recoveryProviders, () => new Promise<boolean>(resolve => {
+            setLocationRecovery({ url, onDecision: agreed => {
+              setLocationRecovery(undefined)
+              resolve(agreed)
+            } })
+          })
+        )
+        storageConfig = saveStorageConfig(checked)
+        reportDiagnosticEvent('wallet.storage.recovered_pending_operation', {
+          surface: 'wallet-storage',
+          context: { operation: 'set-primary', operationId: previous?.id }
+        })
+        toast.success(storageConfig.primary.kind === 'local'
+          ? 'This device is your main wallet location.'
+          : 'Your wallet is connected to its main provider.')
       }
 
       // Wallet Toolbox returns its currently persisted active provider first;
@@ -1506,18 +1537,6 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
         reconciledConfig = saveStorageConfig({
           ...reconciledConfig,
           localStorageIdentityKey: observedLocalStorageIdentityKey
-        })
-      }
-      if (reconciledConfig.pendingOperation?.kind === 'set-primary') {
-        const recoveredOperation = reconciledConfig.pendingOperation
-        reconciledConfig = saveStorageConfig(recoverPendingWalletStorageOperation(reconciledConfig))
-        reportDiagnosticEvent('wallet.storage.recovered_pending_operation', {
-          surface: 'wallet-storage',
-          severity: 'warn',
-          context: {
-            operation: recoveredOperation.kind,
-            operationId: recoveredOperation.id
-          }
         })
       }
       refreshStorageProviders(storageManager, reconciledConfig, providerErrors)
@@ -2050,36 +2069,14 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
     progress?: (message: string) => void
   ): Promise<void> => runStorageOperation('set-primary', async report => {
     const normalizedTarget = normalizeWalletStorageTarget(target)
-    const storageManager = managers.storageManager
-    if (!storageManager) throw new Error('Wallet storage is not ready')
+    const connections = managers.storageConnections
+    if (!connections) throw new Error('Wallet storage is not ready')
     if (walletStorageTargetsEqual(storageConfig.primary, normalizedTarget)) return
-
-    // Validate target membership before recording an operation that needs recovery.
-    makePrimaryTarget(storageConfig, normalizedTarget)
-    const targetStore = findStoreForTarget(storageManager.getStores(), normalizedTarget)
-    if (!targetStore) throw new Error('The requested primary storage provider is unavailable')
-
-    let pendingConfig = beginWalletStorageOperation(
-      { ...storageConfig, backupMode: 'profile', automaticBackups: backupPreferences.automatic },
-      'set-primary',
-      normalizedTarget,
-      createStorageOperationId()
-    )
-    pendingConfig = saveStorageConfig(pendingConfig)
-
-    report('Synchronizing all providers before changing the primary...')
-    await storageManager.setActive(targetStore.storageIdentityKey, message => {
-      report(message)
-      return message
-    })
-    throwIfStorageOperationCancelled()
-
-    let finalConfig = makePrimaryTarget(pendingConfig, normalizedTarget)
-    await enforceConfiguredPrimary(storageManager, finalConfig, report)
-    throwIfStorageOperationCancelled()
-    finalConfig = markWalletStorageSynced(finalConfig, finalConfig.backups)
-    finalConfig = saveStorageConfig(clearPendingWalletStorageOperation(finalConfig))
-    refreshStorageProviders(storageManager, finalConfig)
+    report('Checking both wallet locations…')
+    const finalConfig = await connections.changePrimary({
+      ...storageConfig, backupMode: 'profile', automaticBackups: backupPreferences.automatic
+    }, normalizedTarget, createStorageOperationId(), saveStorageConfig, report)
+    refreshStorageProviders(connections.manager, finalConfig)
 
     storageConnectionWarmerRef.current?.clear()
     storageConnectionWarmerRef.current = finalConfig.primary.kind === 'remote'
@@ -2092,12 +2089,11 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
     report('Primary storage changed successfully.')
   }, progress), [
     backupPreferences.automatic,
-    managers.storageManager,
+    managers.storageConnections,
     refreshStorageProviders,
     runStorageOperation,
     saveStorageConfig,
-    storageConfig,
-    throwIfStorageOperationCancelled
+    storageConfig
   ])
 
   const removeBackupStorage = useCallback(async (
@@ -3040,6 +3036,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
     network: ACTIVE_WALLET_ENVIRONMENT.networkPreset,
     environment: ACTIVE_WALLET_ENVIRONMENT,
     storageConfig,
+    locationRecovery,
     storageProviders,
     storageOperation,
     storageBenchmark,
@@ -3115,6 +3112,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
     advanceGroupQueue,
     advanceCounterpartyPermissionQueue,
     storageConfig,
+    locationRecovery,
     storageProviders,
     storageOperation,
     storageBenchmark,
