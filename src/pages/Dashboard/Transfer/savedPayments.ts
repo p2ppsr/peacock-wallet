@@ -1,5 +1,6 @@
 import { P2PKH, PublicKey, Transaction, type WalletInterface } from '@bsv/sdk'
-import { normalizeBRC100ByteArray, stringifyBRC100 } from '@bsv/sdk/wallet/BRC100ByteEncoding'
+import { encodeNotice, readNotice } from './paymentNotice'
+import { normalizeBRC100ByteArray } from '@bsv/sdk/wallet/BRC100ByteEncoding'
 import { PeerPayClient, STANDARD_PAYMENT_MESSAGEBOX, type PaymentToken } from '@bsv/message-box-client'
 import { Wallet } from '@bsv/wallet-toolbox-client'
 import { resolveWalletEnvironment, savedPaymentStoragePrefix, type WalletChain } from '../../../config'
@@ -104,9 +105,11 @@ async function verifyToken(active: ActivePaymentWallet, payment: SavedPayment, t
     counterparty: payment.recipient
   }, active.originator)
   const lockingScript = new P2PKH().lock(PublicKey.fromString(publicKey).toAddress()).toHex()
-  const matches = Transaction.fromAtomicBEEF(beef).outputs.filter(output =>
+  const outputs = Transaction.fromAtomicBEEF(beef).outputs
+  const matches = outputs.filter(output =>
     output.satoshis === payment.amount && output.lockingScript.toHex() === lockingScript)
-  if (matches.length !== 1) throw new SavedPaymentError(unknown)
+  const index = token.outputIndex ?? 0
+  if (!Number.isSafeInteger(index) || matches.length !== 1 || matches[0] !== outputs[index]) throw new SavedPaymentError(unknown)
 }
 
 function inspectPlan(wallet: Wallet, reference: string, unsigned: Transaction, recipientAmount: number) {
@@ -202,7 +205,7 @@ export async function deliverSavedPayment(active: ActivePaymentWallet, store: St
     if (current.state !== 'pending' || current.body == null || JSON.stringify(current) !== JSON.stringify(payment)) {
       throw new SavedPaymentError('Review the saved payment again before retrying.')
     }
-    try { await verifyToken(active, current, JSON.parse(current.body) as PaymentToken) }
+    try { await verifyToken(active, current, readNotice(current.body)) }
     catch { throw new SavedPaymentError('The saved payment could not be verified. Check its wallet record before retrying.') }
     await requireWallet(active)
     try {
@@ -243,7 +246,7 @@ export async function sendSavedPayment(
   try {
     const token = await (funding ?? client(active, payment, quoteState)).createPaymentToken({ recipient, amount })
     // Once funding responds, retain its exact token before another wallet call can fail.
-    pending = { ...payment, state: 'pending', body: stringifyBRC100(token) }
+    pending = { ...payment, state: 'pending', body: encodeNotice(token) }
     save(store, pending)
   } catch {
     if (quoteState?.abortConfirmed && !quoteState.signingStarted && store.getItem(key(payment)) === JSON.stringify(payment)) {

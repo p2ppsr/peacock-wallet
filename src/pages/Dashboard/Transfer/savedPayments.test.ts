@@ -1,5 +1,6 @@
 import { LockingScript, P2PKH, PrivateKey, Transaction, UnlockingScript, type WalletInterface } from '@bsv/sdk'
-import { PeerPayClient } from '@bsv/message-box-client'
+import { WalletPeerPayClient } from './paymentNotice'
+import { MessageBoxClient, PeerPayClient } from '@bsv/message-box-client'
 import { Wallet } from '@bsv/wallet-toolbox-client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { isSavedPaymentStorageKey, prepareWalletEnvironmentSwitch, resolveWalletEnvironment } from '../../../config'
@@ -144,6 +145,7 @@ describe('saved PeerPay transfers', () => {
     await deliverSavedPayment(active, store, pending, relay)
     expect(funding.createPaymentToken).toHaveBeenCalledTimes(1)
     expect(relay.sendMessage).toHaveBeenCalledTimes(2)
+    expect(JSON.parse(relay.sendMessage.mock.calls[0][0].body)).toMatchObject({ ...token.customInstructions, customInstructions: token.customInstructions })
     expect(relay.sendMessage.mock.calls[0]).toEqual(relay.sendMessage.mock.calls[1])
     expect(relay.sendMessage.mock.calls[0][1]).toBe(host)
     expect(listSavedPayments(store, active.sender, active.chain)).toEqual([])
@@ -224,5 +226,50 @@ describe('saved PeerPay transfers', () => {
     values.set([...values.keys()][0], '{')
     await expect(sendSavedPayment(active, store, recipient, amount, second, funding, relay)).rejects.toThrow('could not be read')
     expect(funding.createPaymentToken).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('payment notice compatibility', () => {
+  it('accepts either shape over inbox, recheck and live paths and refuses conflicting instructions', async () => {
+    const { active, token } = fixture()
+    const client = new WalletPeerPayClient({ walletClient: active.wallet, messageBoxHost: host, originator: active.originator })
+    const { customInstructions, ...rest } = token
+    const top = { ...rest, ...customInstructions }
+    const message = { messageId: id, sender: recipient, body: JSON.stringify(top), created_at: new Date().toISOString(), updated_at: new Date().toISOString() }
+    const conflicting = { ...message, messageId: 'bad', body: JSON.stringify({ ...top, customInstructions, derivationSuffix: 'AQ==' }) }
+    const nested = { ...message, messageId: second, body: JSON.stringify(token) }
+    const incomplete = { ...message, messageId: 'partial', body: JSON.stringify({ ...token, derivationPrefix: top.derivationPrefix }) }
+    vi.spyOn(MessageBoxClient.prototype, 'listMessages').mockResolvedValue([message, nested, conflicting, incomplete])
+    const list = await client.listIncomingPayments(host)
+    expect(list.map(item => item.messageId)).toEqual([id, second])
+    expect(list[0].token.customInstructions).toEqual(customInstructions)
+    vi.spyOn(MessageBoxClient.prototype, 'listMessagesLite').mockResolvedValue([message])
+    expect(await client.findIncomingPaymentsByMessageId(id, host)).toHaveLength(1)
+    vi.spyOn(MessageBoxClient.prototype, 'listenForLiveMessages').mockImplementation(async ({ onMessage }) => {
+      onMessage(message)
+      onMessage(conflicting)
+    })
+    const onPayment = vi.fn()
+    await client.listenForLivePayments({ onPayment, overrideHost: host })
+    expect(onPayment).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ messageId: id, sender: recipient }))
+  })
+
+  it('redelivers the original legacy bytes and never funds again, even after a failed verification', async () => {
+    const { active, store, values, relay, funding, token } = fixture()
+    relay.sendMessage.mockRejectedValueOnce(new Error('offline'))
+    await expect(sendSavedPayment(active, store, recipient, amount, id, funding, relay)).rejects.toThrow('Delivery is still unconfirmed')
+    const [key, value] = [...values][0]
+    const retry = (body: string) => {
+      values.set(key, JSON.stringify({ ...JSON.parse(value), body }))
+      return deliverSavedPayment(active, store, listSavedPayments(store, active.sender, active.chain)[0], relay)
+    }
+    await expect(retry(JSON.stringify({ ...token, outputIndex: 1 }))).rejects.toThrow('could not be verified')
+    await expect(retry(JSON.stringify({ ...token, ...token.customInstructions, derivationPrefix: 'AQ==' }))).rejects.toThrow('could not be verified')
+    expect(relay.sendMessage).toHaveBeenCalledTimes(1)
+    const original = JSON.stringify(token)
+    await retry(original)
+    expect(relay.sendMessage).toHaveBeenLastCalledWith(expect.objectContaining({ body: original }), host)
+    expect(funding.createPaymentToken).toHaveBeenCalledOnce()
+    expect(listSavedPayments(store, active.sender, active.chain)).toEqual([])
   })
 })

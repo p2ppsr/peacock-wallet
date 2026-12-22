@@ -30,6 +30,7 @@ import {
 import ContentCopyIcon from '@mui/icons-material/ContentCopy'
 import CheckIcon from '@mui/icons-material/Check'
 import { QRCodeSVG } from 'qrcode.react'
+import { WalletPeerPayClient } from './paymentNotice'
 import { PeerPayClient, IncomingPayment } from '@bsv/message-box-client'
 import type { IdentityClient, WalletInterface } from '@bsv/sdk'
 import { Wallet } from '@bsv/wallet-toolbox-client'
@@ -887,10 +888,10 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
 
   const peerPay = useMemo(() => {
     if (!walletClientForPeerPay) return null
-    return new PeerPayClient({
+    return new WalletPeerPayClient({
       walletClient: walletClientForPeerPay,
       messageBoxHost: environment.messageBoxHost,
-      enableLogging: true,
+      enableLogging: false,
       originator: adminOriginator
     })
   }, [walletClientForPeerPay, adminOriginator, environment.messageBoxHost])
@@ -954,7 +955,7 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
           overrideHost: environment.messageBoxHost,
           onPayment: (payment) => {
             if (!mounted) return
-            setPayments((prev) => [...prev, payment])
+            setPayments((prev) => prev.some(existing => existing.messageId === payment.messageId) ? prev : [...prev, payment])
             setSnack({ open: true, msg: 'New incoming payment', severity: 'success' })
           },
         })
