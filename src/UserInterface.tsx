@@ -1,3 +1,4 @@
+import { WalletLocationRecoveryHandler } from './components/WalletBackups/WalletLocationRecovery'
 import { PermissionFeeDialog } from './components/PermissionFeeDialog'
 import React, { Suspense, lazy } from 'react'
 import { WalletContextProvider } from './WalletContext'
@@ -55,6 +56,7 @@ const UserInterface: React.FC<UserInterfaceProps> = ({ onWalletReady, nativeHand
     <UserContextProvider nativeHandlers={nativeHandlers} appVersion={appVersion} appName={appName}>
       <WalletContextProvider onWalletReady={onWalletReady}>
         <AppThemeProvider>
+          <WalletLocationRecoveryHandler />
           <ExchangeRateContextProvider>
             <Router>
               <AuthRedirector />

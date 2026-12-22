@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { sdk as WalletToolboxSdk } from '@bsv/wallet-toolbox-client'
 
 const harness = vi.hoisted(() => ({
-  context: {} as { managers?: { wallet: { listOutputs: ReturnType<typeof vi.fn> } }, adminOriginator?: string },
+  context: {} as { managers?: { wallet: { listOutputs: ReturnType<typeof vi.fn> } }, adminOriginator?: string, storageConfig: { pendingOperation?: { kind: string } }, storageOperation: { busy: boolean; kind?: string } },
   effects: [] as Array<() => void | (() => void)>,
   setters: [] as Array<ReturnType<typeof vi.fn>>
 }))
@@ -21,12 +21,26 @@ vi.mock('react', () => ({
 import { balanceStatus, useAccountBalance } from './useAccountBalance'
 
 beforeEach(() => {
-  harness.context = { managers: { wallet: { listOutputs: vi.fn(async () => ({ totalOutputs: 1234, outputs: [] })) } }, adminOriginator: 'wallet.internal' }
+  harness.context = { storageConfig: {}, storageOperation: {busy: false}, managers: { wallet: { listOutputs: vi.fn(async () => ({ totalOutputs: 1234, outputs: [] })) } }, adminOriginator: 'wallet.internal' }
   harness.effects = []
   harness.setters = []
 })
 
 describe('dashboard account balance', () => {
+  it('pauses observations during a switch and after interruption without replacing the balance with zero', async () => {
+    harness.context.storageOperation = { busy: true, kind: 'set-primary' }
+    const busy = useAccountBalance()
+    expect(busy.status).toContain('Checking wallet locations')
+    await busy.refresh()
+    harness.context.storageOperation.busy = false
+    harness.context.storageConfig.pendingOperation = { kind: 'set-primary' }
+    const interrupted = useAccountBalance()
+    expect(interrupted.status).toContain('Reopen Peacock')
+    await interrupted.refresh()
+    expect(harness.context.managers!.wallet.listOutputs).not.toHaveBeenCalled()
+    expect(harness.setters[0]).not.toHaveBeenCalled()
+  })
+
   it('uses one storage balance request when the response contains no outputs', async () => {
     await useAccountBalance().refresh()
     expect(harness.context.managers!.wallet.listOutputs).toHaveBeenCalledExactlyOnceWith(

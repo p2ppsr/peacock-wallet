@@ -41,12 +41,12 @@ describe('wallet storage configuration', () => {
     expect(loadWalletStorageConfig(storage, 'main', 'https://storage.example.com', keyFactory)).toEqual(persisted)
   })
 
-  it('recovers a pending primary change to the configured primary without a second promotion', () => {
+  it('keeps a pending primary change until the connected providers agree', () => {
     const initial = loadWalletStorageConfig(new MemoryStorage(), 'main', 'https://storage.example.com', keyFactory)
     const withBackup = addBackupTarget(initial, { kind: 'local' })
     const pending = beginWalletStorageOperation(withBackup, 'set-primary', { kind: 'local' }, 'swap-1')
     const recovered = recoverPendingWalletStorageOperation(pending)
-    expect(recovered).toEqual(withBackup)
+    expect(recovered).toEqual(pending)
     expect(recovered.primary).toEqual(initial.primary)
   })
 
