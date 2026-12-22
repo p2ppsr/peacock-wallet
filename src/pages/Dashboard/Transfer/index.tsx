@@ -30,6 +30,8 @@ import {
 import ContentCopyIcon from '@mui/icons-material/ContentCopy'
 import CheckIcon from '@mui/icons-material/Check'
 import { QRCodeSVG } from 'qrcode.react'
+import { parseReceivingLink, receivingLink } from './paymentRoute'
+import { permissionActionColors } from '../../../components/Theme'
 import { WalletPeerPayClient } from './paymentNotice'
 import { PeerPayClient, IncomingPayment } from '@bsv/message-box-client'
 import type { IdentityClient, WalletInterface } from '@bsv/sdk'
@@ -45,7 +47,7 @@ import type { WalletChain } from '../../../config'
 import { showSatoshiShopFundingModal, showSatoshiShopPendingTransactionsModal } from '../../Shop/shopModal'
 import { parsePaymentAmount } from './paymentAmount'
 import {
-  assertPeerPayAcceptanceSucceeded,
+  receivePayment,
   PEER_PAY_ACCEPTANCE_ERROR_MESSAGE
 } from './peerPayAcceptance'
 import {
@@ -72,6 +74,7 @@ type PaymentFormProps = {
   peerPay: PeerPayClient | null
   messageBoxHost: string
   onSent?: () => void
+  amountToReturn?: number
   defaultRecipient?: string
   identityClient: IdentityClient | null
 }
@@ -85,11 +88,11 @@ type ResolvedIdentity = {
 type FeeReview = { quote: PeerPaymentQuote; phase: 'reviewing' | 'sending' | 'releasing' }
 const FEE_REVIEW_TIMEOUT_MS = 120_000
 
-function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, identityClient, walletClient, senderIdentity, chain, adminOriginator }: PaymentFormProps) {
+function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, amountToReturn, identityClient, walletClient, senderIdentity, chain, adminOriginator }: PaymentFormProps) {
   const [searchValue, setSearchValue] = useState(defaultRecipient ?? '')
   const [options, setOptions] = useState<ResolvedIdentity[]>([])
   const [amount, setAmount] = useState<number>(0)
-  const [amountInput, setAmountInput] = useState('')
+  const [amountInput, setAmountInput] = useState(amountToReturn ? String(amountToReturn) : '')
   const [amountError, setAmountError] = useState('')
   const [selectedCurrency, setSelectedCurrency] = useState<'SATS' | 'USD' | 'GBP' | 'EUR' | 'BSV'>('SATS')
   const [sending, setSending] = useState(false)
@@ -222,13 +225,23 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, identi
     setSearchValue(value)
     const trimmed = value.trim()
 
+    if (/^peerpay:/i.test(trimmed)) {
+      setOptions([])
+      setResolvedIdentity(null)
+      const target = parseReceivingLink(trimmed, chain)
+      if (target?.amount !== undefined) {
+        setSelectedCurrency('SATS')
+        setAmountInput(String(target.amount))
+      }
+      return
+    }
     if (!trimmed) {
       setResolvedIdentity(null)
       setOptions([])
       return
     }
     fetchIdentities(trimmed)
-  }, [fetchIdentities])
+  }, [fetchIdentities, chain])
 
   const handleSelectIdentity = useCallback((_: unknown, value: ResolvedIdentity | string | null) => {
     lookupGeneration.current += 1
@@ -241,7 +254,7 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, identi
     if (typeof value === 'string') {
       setSearchValue(value)
       setResolvedIdentity(null)
-      fetchIdentities(value)
+      if (!/^peerpay:/i.test(value.trim())) fetchIdentities(value)
       return
     }
     if (!value.identityKey) {
@@ -264,23 +277,27 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, identi
     }
   }, [resolvedIdentity])
 
-  const effectiveRecipient = (resolvedIdentity?.identityKey ?? searchValue).trim().toLowerCase()
+  const link = /^peerpay:/i.test(searchValue.trim()) ? searchValue.trim() : undefined
+  const requested = link ? parseReceivingLink(link, chain) : undefined
+  const effectiveRecipient = (requested?.identityKey ?? resolvedIdentity?.identityKey ?? searchValue).trim().toLowerCase()
   const hasRecipient = effectiveRecipient.length > 0
   const isRecipientLikelyValid = identityKeyPattern.test(effectiveRecipient)
 
-  const identityError = !hasRecipient
-    ? null
-    : isRecipientLikelyValid
-      ? null
-      : 'Paste a full identity key or search by name.'
+  const identityError = link && !requested
+    ? 'Check the payment link and wallet network.'
+    : requested?.amount !== undefined && amount !== requested.amount
+      ? 'Use the amount requested in the payment link.'
+      : hasRecipient && !isRecipientLikelyValid
+        ? 'Paste a full identity key or search by name.'
+        : null
 
   const alreadySaved = saved?.some(payment => payment.recipient === effectiveRecipient && payment.amount === amount)
   const canSend = !!walletClient && !!senderIdentity && peerPay !== null && hasRecipient &&
-    isRecipientLikelyValid && amount > 0 && !sending && saved !== null && !alreadySaved
+    !identityError && isRecipientLikelyValid && amount > 0 && !sending && saved !== null && !alreadySaved
 
   const { confirmOpen, setConfirmOpen, beginReview, assertCurrent } = usePaymentReview({
     wallet: walletClient, client: peerPay, sender: senderIdentity, recipient: effectiveRecipient,
-    chain, amount, route: 'identity', host: messageBoxHost
+    chain, amount, route: link ?? 'identity', host: messageBoxHost
   }, setSendError)
   const localQuoteWallet = walletClient instanceof Wallet
   const reviewExactCost = (quote: PeerPaymentQuote) => new Promise<boolean>(resolve => {
@@ -302,7 +319,7 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, identi
   useEffect(() => { if (!confirmOpen) decideFeeReview.current?.(false) }, [confirmOpen])
   const active = (verifyReview?: () => void): ActivePaymentWallet => {
     if (!walletClient) throw new SavedPaymentError('Open the sending wallet to continue.')
-    return { ...scope, wallet: walletClient, assertCurrent: () => {
+    return { ...scope, link, wallet: walletClient, assertCurrent: () => {
       if (currentScope.current !== scope) throw new SavedPaymentError('The sending wallet changed. Open the original wallet to continue.')
       verifyReview?.()
     } }
@@ -367,13 +384,16 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, identi
 
   return (
     <Stack spacing={2.5}>
+      {amountToReturn && !lastSent && (
+        <Alert severity="info">This is a new payment. Review the amount and fees before sending. Cancelling keeps your received funds.</Alert>
+      )}
       {lastSent && (
         <Alert
           severity="success"
           onClose={() => setLastSent(null)}
           sx={{ borderRadius: 2 }}
         >
-          <AlertTitle>Payment delivered</AlertTitle>
+          <AlertTitle>Sent to the recipient’s inbox</AlertTitle>
           {formatAmount(lastSent.amount)} to {lastSent.identity.name ?? shortKey(lastSent.identity.identityKey)}. The recipient can accept it in Receive.
         </Alert>
       )}
@@ -404,7 +424,7 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, identi
 
       <Stack spacing={1}>
         <Typography variant="subtitle2" color="text.secondary">
-          Look up by name or paste an identity key.
+          {chain === 'main' ? 'Search by name or paste a payment link or identity key.' : 'Search by name or paste a test wallet identity key.'}
         </Typography>
         <Autocomplete<ResolvedIdentity, false, false, true>
           freeSolo
@@ -440,8 +460,8 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, identi
             <TextField
               {...params}
               label="Recipient"
-              placeholder="Search by name or paste identity key"
-              helperText="Peacock sends to a wallet identity key."
+              placeholder={chain === 'main' ? 'Name, link or identity key' : 'Name or identity key'}
+              helperText={requested ? `To ${shortKey(requested.identityKey)} at ${new URL(requested.host).hostname}` : undefined}
               onKeyDown={handleRecipientKeyDown}
             />
           )}
@@ -523,7 +543,7 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, identi
         </Button>
       </Stack>
 
-      <Dialog open={confirmOpen} onClose={closeReview} aria-labelledby="peer-payment-review-title" fullWidth maxWidth="sm">
+      <Dialog sx={permissionActionColors} open={confirmOpen} onClose={closeReview} aria-labelledby="peer-payment-review-title" fullWidth maxWidth="sm">
         <DialogTitle id="peer-payment-review-title">Confirm payment</DialogTitle>
         <DialogContent dividers>
           <Stack spacing={2}>
@@ -534,7 +554,7 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, identi
                 {resolvedIdentity?.name ?? 'Unknown identity'}
               </Typography>
               <Typography variant="body2" color="text.secondary">
-                {shortKey(effectiveRecipient)}
+                {shortKey(effectiveRecipient)}{requested ? ` · ${new URL(requested.host).hostname}` : ''}
               </Typography>
             </Box>
             <Box>
@@ -579,21 +599,17 @@ type PaymentListProps = {
   peerPay: PeerPayClient | null
   loading: boolean
   identityClient: IdentityClient | null
-  messageBoxHost: string
+  chain: WalletChain
+  unavailable: boolean
+  onSendBack: (payment: IncomingPayment) => void
 }
 
-function PaymentList({ payments, onRefresh, peerPay, loading, identityClient, messageBoxHost }: PaymentListProps) {
-  const [loadingById, setLoadingById] = useState<Record<string, 'accept' | 'return'>>({})
+function PaymentList({ payments, onRefresh, peerPay, loading, identityClient, chain, unavailable, onSendBack }: PaymentListProps) {
+  const [receiving, setReceiving] = useState<string>()
+  const [received, setReceived] = useState<IncomingPayment>()
+  const [uncertain, setUncertain] = useState(false)
+  const accepting = useRef(false)
   const [senderDetails, setSenderDetails] = useState<Record<string, ResolvedIdentity>>({})
-
-  const setLoadingFor = (id: string, action?: 'accept' | 'return') => {
-    setLoadingById(prev => {
-      if (action) return { ...prev, [id]: action }
-      const next = { ...prev }
-      delete next[id]
-      return next
-    })
-  }
 
   useEffect(() => {
     if (!identityClient) return undefined
@@ -629,55 +645,28 @@ function PaymentList({ payments, onRefresh, peerPay, loading, identityClient, me
     return () => { cancelled = true }
   }, [payments, identityClient, senderDetails])
 
-  const acceptWithRetry = async (p: IncomingPayment) => {
-    if (!peerPay) return false
-    const id = String(p.messageId)
-    setLoadingFor(id, 'accept')
+  const accept = async (payment: IncomingPayment) => {
+    if (!peerPay || accepting.current) return
+    accepting.current = true
+    setReceiving(payment.messageId)
+    setUncertain(false)
+    setReceived(undefined)
     try {
-      const result = await peerPay.acceptPayment(p)
-      assertPeerPayAcceptanceSucceeded(result)
-      return true
-    } catch (firstError) {
-      console.warn('[Payments] Payment acceptance failed; retrying refreshed message', firstError)
-      try {
-        const list = await peerPay.listIncomingPayments(messageBoxHost)
-        const fresh = list.find(x => String(x.messageId) === id)
-        if (!fresh) throw new Error('Payment not found on refresh')
-        const result = await peerPay.acceptPayment(fresh)
-        assertPeerPayAcceptanceSucceeded(result)
-        return true
-      } catch (retryError) {
-        console.error('[Payments] Payment acceptance retry failed', retryError)
-        return false
-      }
+      await receivePayment(peerPay, payment)
+      setReceived(payment)
+    } catch {
+      setUncertain(true)
     } finally {
-      setLoadingFor(id)
-    }
-  }
-
-  const accept = async (p: IncomingPayment) => {
-    if (!peerPay) return
-    const ok = await acceptWithRetry(p)
-    if (!ok) toast.error(PEER_PAY_ACCEPTANCE_ERROR_MESSAGE)
-    onRefresh()
-  }
-
-  const returnToSender = async (p: IncomingPayment) => {
-    if (!peerPay) return
-    const id = String(p.messageId)
-    setLoadingFor(id, 'return')
-    try {
-      await peerPay.rejectPayment(p)
-      toast.success('Payment returned')
-    } catch (e) {
-      toast.error((e as Error)?.message ?? 'Failed to return payment')
-    } finally {
-      setLoadingFor(id)
+      accepting.current = false
+      setReceiving(undefined)
       onRefresh()
     }
   }
 
   const shortKey = (value: string) => value.length > 16 ? `${value.slice(0, 8)}…${value.slice(-6)}` : value
+
+  const amountText = (payment: IncomingPayment) => `${payment.token.amount.toLocaleString()} ${chain === 'ttn' ? 'test sats' : 'sats'}`
+  const pending = payments.filter(p => p.messageId !== received?.messageId)
 
   return (
     <Paper elevation={2} sx={{ p: 2, width: '100%' }}>
@@ -690,15 +679,24 @@ function PaymentList({ payments, onRefresh, peerPay, loading, identityClient, me
 
       {loading && <LinearProgress sx={{ mb: 1 }} />}
 
-      {payments.length === 0 ? (
-        <Alert severity="info" sx={{ mt: 1, borderRadius: 2 }}>No incoming payments yet.</Alert>
+      {unavailable && <Alert severity="warning">Could not check incoming payments. Try Refresh.</Alert>}
+      {uncertain && <Alert severity="warning">{PEER_PAY_ACCEPTANCE_ERROR_MESSAGE}</Alert>}
+      {received && (
+        <Alert severity="success" sx={{ overflowWrap: 'anywhere' }}>
+          <Typography>Received {amountText(received)} from {shortKey(received.sender)}.</Typography>
+          <Button variant="outlined" sx={{ mt: 1, minHeight: 44 }} onClick={() => onSendBack(received)}>
+            Review sending it back
+          </Button>
+        </Alert>
+      )}
+      {pending.length === 0 ? (
+        !uncertain && !unavailable && !received && !loading && <Alert severity="info" sx={{ mt: 1, borderRadius: 2 }}>No incoming payments yet.</Alert>
       ) : (
         <Stack spacing={1.5} mt={1}>
-          {payments.map((p) => {
+          {pending.map((p) => {
             const id = String(p.messageId)
-            const isAccepting = loadingById[id] === 'accept'
-            const isReturning = loadingById[id] === 'return'
-            const disableActions = !peerPay || isAccepting || isReturning
+            const isAccepting = receiving === id
+            const disableActions = !peerPay || Boolean(receiving) || loading || unavailable
             const sender = senderDetails[p.sender] ?? { identityKey: p.sender }
 
             return (
@@ -732,14 +730,14 @@ function PaymentList({ payments, onRefresh, peerPay, loading, identityClient, me
 
                   <Grid item xs={12} md={3}>
                     <Typography variant="subtitle2" color="text.secondary">Amount</Typography>
-                    <Typography variant="h6">{p.token.amount.toLocaleString()} sats</Typography>
+                    <Typography variant="h6">{amountText(p)}</Typography>
                     <Typography variant="caption" color="text.secondary">Message {shortKey(id)}</Typography>
                   </Grid>
 
                   <Grid item xs={12} md={3}>
-                    <Stack direction="row" spacing={1} justifyContent={{ xs: 'flex-start', md: 'flex-end' }}>
+                    <Stack sx={permissionActionColors} direction="row" spacing={1} justifyContent={{ xs: 'flex-start', md: 'flex-end' }}>
                       <Button
-                        size="small"
+                        sx={{ minHeight: 44 }}
                         variant="contained"
                         startIcon={
                           isAccepting ? <CircularProgress size={16} sx={{ color: 'black' }} /> : null
@@ -748,17 +746,6 @@ function PaymentList({ payments, onRefresh, peerPay, loading, identityClient, me
                         onClick={() => accept(p)}
                       >
                         {isAccepting ? 'Receiving…' : 'Accept'}
-                      </Button>
-                      <Button
-                        size="small"
-                        variant="outlined"
-                        disabled={disableActions}
-                        startIcon={
-                          isReturning ? <CircularProgress size={16} sx={{ color: 'text.primary' }} /> : null
-                        }
-                        onClick={() => returnToSender(p)}
-                      >
-                        {isReturning ? 'Returning…' : 'Return'}
                       </Button>
                     </Stack>
                   </Grid>
@@ -774,11 +761,12 @@ function PaymentList({ payments, onRefresh, peerPay, loading, identityClient, me
 
 type ReceivePanelProps = {
   identityKey: string
-  onCopy: () => void
-  copied: boolean
+  onCopy: (value: string) => void
+  link?: string
+  copied: string
 }
 
-function ReceivePanel({ identityKey, onCopy, copied }: ReceivePanelProps) {
+function ReceivePanel({ identityKey, link, onCopy, copied }: ReceivePanelProps) {
   return (
     <Stack spacing={3}>
       <Box>
@@ -794,22 +782,26 @@ function ReceivePanel({ identityKey, onCopy, copied }: ReceivePanelProps) {
               py: 1,
               px: 2,
               flexGrow: 1,
-              overflow: 'hidden'
+              minWidth: 0, overflowWrap: 'anywhere'
             }}
           >
             {identityKey || 'Loading identity key…'}
           </Typography>
           <IconButton
-            size='small'
-            onClick={onCopy}
+            aria-label="Copy identity key"
+            sx={{ minHeight: 44, minWidth: 44 }}
+            onClick={() => onCopy(identityKey)}
             disabled={!identityKey}
-            color={copied ? 'success' : 'default'}
+            color={copied && copied === identityKey ? 'success' : 'default'}
           >
-            {copied ? <CheckIcon fontSize='small' /> : <ContentCopyIcon fontSize='small' />}
+            {copied && copied === identityKey ? <CheckIcon fontSize='small' /> : <ContentCopyIcon fontSize='small' />}
           </IconButton>
         </Box>
       </Box>
 
+      {link && <Button variant="outlined" sx={{ minHeight: 44 }} onClick={() => onCopy(link)}>
+        {copied === link ? 'Link copied' : 'Copy payment link'}
+      </Button>}
       <Box sx={{ textAlign: 'center' }}>
         {identityKey ? (
           <QRCodeSVG value={identityKey} size={180} includeMargin />
@@ -898,6 +890,7 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
 
   const [payments, setPayments] = useState<IncomingPayment[]>([])
   const [loading, setLoading] = useState(false)
+  const [unavailable, setUnavailable] = useState(false)
   const [snack, setSnack] = useState<{ open: boolean; msg: string; severity: 'success' | 'info' | 'warning' | 'error' }>({
     open: false,
     msg: '',
@@ -907,7 +900,9 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
     [walletClientForPeerPay, environment.chain, adminOriginator])
   const [identity, setIdentity] = useState<{ scope: typeof identityScope; key: string } | null>(null)
   const identityKey = identity?.scope === identityScope ? identity.key : ''
-  const [copied, setCopied] = useState(false)
+  const [copied, setCopied] = useState('')
+  const [returnDraft, setReturnDraft] = useState<{ client: PeerPayClient; sender: string; amount: number }>()
+  const draft = returnDraft?.client === peerPay ? returnDraft : undefined
   const [activeTab, setActiveTab] = useState<'send' | 'receive' | 'buy'>(() => {
     const tabParam = new URLSearchParams(location.search).get('tab')
     return tabParam === 'receive' || tabParam === 'buy' ? tabParam : 'send'
@@ -922,27 +917,36 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
   useEffect(() => {
     const tabParam = new URLSearchParams(location.search).get('tab')
     const nextTab = tabParam === 'receive' || tabParam === 'buy' ? tabParam : 'send'
+    if (nextTab !== 'send' && nextTab === activeTab) setReturnDraft(undefined)
     if (nextTab !== activeTab) {
       setActiveTab(nextTab)
     }
   }, [location.search, activeTab])
 
+  const refreshGeneration = useRef(0)
+  const currentClient = useRef(peerPay)
   const fetchPayments = useCallback(async () => {
-    if (!peerPay) return
+    if (!peerPay || currentClient.current !== peerPay) return
+    const generation = ++refreshGeneration.current
     setLoading(true)
     try {
       const list = await peerPay.listIncomingPayments(environment.messageBoxHost)
-      setPayments(list)
-    } catch (e) {
-      setSnack({ open: true, msg: (e as Error)?.message ?? 'Failed to load payments', severity: 'error' })
+      if (generation === refreshGeneration.current) { setUnavailable(false); setPayments(list) }
+    } catch {
+      if (generation === refreshGeneration.current) setUnavailable(true)
     } finally {
-      setLoading(false)
+      if (generation === refreshGeneration.current) setLoading(false)
     }
   }, [peerPay, environment.messageBoxHost])
 
-  useEffect(() => {
-    fetchPayments()
-  }, [fetchPayments])
+  useLayoutEffect(() => {
+    currentClient.current = peerPay
+    setPayments([])
+    setUnavailable(false)
+    setLoading(false)
+    void fetchPayments()
+    return () => { currentClient.current = null; refreshGeneration.current++ }
+  }, [fetchPayments, peerPay])
 
   useEffect(() => {
     let mounted = true
@@ -959,8 +963,8 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
             setSnack({ open: true, msg: 'New incoming payment', severity: 'success' })
           },
         })
-      } catch (e) {
-        toast.error((e as Error)?.message ?? 'Failed to start live payments')
+      } catch {
+        if (mounted) toast.info('Live updates unavailable. Use Refresh to check incoming payments.')
       }
     })()
 
@@ -985,12 +989,16 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
     return () => { mounted = false }
   }, [identityScope])
 
-  const handleCopyIdentityKey = useCallback(() => {
-    if (!identityKey) return
-    navigator.clipboard.writeText(identityKey).catch(() => { /* ignore */ })
-    setCopied(true)
-    window.setTimeout(() => setCopied(false), 1500)
-  }, [identityKey])
+  const copy = async (value: string) => {
+    if (!value) return
+    try {
+      await navigator.clipboard.writeText(value)
+      setCopied(value)
+      window.setTimeout(() => setCopied(''), 1800)
+    } catch {
+      setSnack({ open: true, msg: 'Copy failed. Select the identity key and copy it manually.', severity: 'warning' })
+    }
+  }
 
   return (
     <Container maxWidth="md">
@@ -1025,13 +1033,14 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
               <PaymentForm
                 peerPay={peerPay}
                 messageBoxHost={environment.messageBoxHost}
-                onSent={fetchPayments}
+                onSent={() => { setReturnDraft(undefined); void fetchPayments() }}
                 walletClient={walletClientForPeerPay} senderIdentity={identityKey} chain={environment.chain} adminOriginator={adminOriginator}
-                defaultRecipient={defaultRecipient}
+                defaultRecipient={draft?.sender ?? defaultRecipient}
+                amountToReturn={draft?.amount}
                 identityClient={identityClient}
               />
             ) : activeTab === 'receive' ? (
-              <ReceivePanel identityKey={identityKey} onCopy={handleCopyIdentityKey} copied={copied} />
+              <ReceivePanel identityKey={identityKey} link={receivingLink(identityKey, environment.chain)} onCopy={copy} copied={copied} />
             ) : (
               <BuyPanel wallet={walletClientForPeerPay} satoshisPerUSD={rates?.satoshisPerUSD} />
             )}
@@ -1040,10 +1049,18 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
 
         {activeTab === 'receive' && (
           <PaymentList
+            key={identityKey}
             payments={payments}
             onRefresh={fetchPayments}
             peerPay={peerPay}
-            messageBoxHost={environment.messageBoxHost}
+            chain={environment.chain}
+            unavailable={unavailable}
+            onSendBack={(payment) => {
+              if (!peerPay || currentClient.current !== peerPay) return
+              setReturnDraft({ client: peerPay, sender: payment.sender, amount: payment.token.amount })
+              setActiveTab('send')
+              syncTabToUrl('send')
+            }}
             loading={loading}
             identityClient={identityClient}
           />

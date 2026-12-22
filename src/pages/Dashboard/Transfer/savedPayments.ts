@@ -1,4 +1,5 @@
 import { P2PKH, PublicKey, Transaction, type WalletInterface } from '@bsv/sdk'
+import { allowedDeliveryHost, resolvePaymentRoute } from './paymentRoute'
 import { encodeNotice, readNotice } from './paymentNotice'
 import { normalizeBRC100ByteArray } from '@bsv/sdk/wallet/BRC100ByteEncoding'
 import { PeerPayClient, STANDARD_PAYMENT_MESSAGEBOX, type PaymentToken } from '@bsv/message-box-client'
@@ -15,6 +16,7 @@ export type ActivePaymentWallet = {
   sender: string
   chain: WalletChain
   host: string
+  link?: string
   reviewExactCost?: (quote: PeerPaymentQuote) => Promise<boolean>
 }
 type Funding = Pick<PeerPayClient, 'createPaymentToken'>
@@ -37,6 +39,7 @@ export type SavedPayment = {
   amount: number
   chain: WalletChain
   host: string
+  deliveryHost?: string
   state: 'creating' | 'pending' | 'delivered'
   body?: string
 }
@@ -56,6 +59,7 @@ function read(store: Store, name: string, sender: string, chain: WalletChain): S
     const payment = JSON.parse(store.getItem(name) ?? 'null') as SavedPayment | null
     if (!payment || payment.version !== 1 || payment.sender !== sender || payment.chain !== chain ||
         !paymentId.test(payment.id) || !identityKey.test(payment.recipient) ||
+        (payment.deliveryHost !== undefined && !allowedDeliveryHost(payment.deliveryHost, chain)) ||
         payment.host !== resolveWalletEnvironment(chain).messageBoxHost || key(payment) !== name ||
         !Number.isSafeInteger(payment.amount) || payment.amount <= 0 ||
         !['creating', 'pending', 'delivered'].includes(payment.state) ||
@@ -211,7 +215,7 @@ export async function deliverSavedPayment(active: ActivePaymentWallet, store: St
     try {
       await (relay ?? client(active)).sendMessage({
         recipient: current.recipient, messageBox: STANDARD_PAYMENT_MESSAGEBOX, body: current.body
-      }, current.host)
+      }, current.deliveryHost ?? current.host)
     } catch (error) {
       // The authenticated relay response identifies the same recipient and deterministic message.
       if (!(error instanceof Error) || error.message !== duplicate) {
@@ -233,7 +237,16 @@ export async function sendSavedPayment(
     throw new SavedPaymentError('The built-in wallet is required for an exact payment review.')
   }
   await requireWallet(active)
-  const payment: SavedPayment = { version: 1, id, sender: active.sender, recipient, amount, chain: active.chain, host: active.host, state: 'creating' }
+  let deliveryHost: string
+  try {
+    deliveryHost = await resolvePaymentRoute(client(active), recipient, active.chain, amount, active.link)
+  } catch {
+    throw new SavedPaymentError(active.link
+      ? 'No payment was created. Check the recipient, network and amount on the payment link.'
+      : 'No payment was created. Ask the recipient for a payment link and paste it in Recipient.')
+  }
+  await requireWallet(active)
+  const payment: SavedPayment = { version: 1, id, sender: active.sender, recipient, amount, chain: active.chain, host: active.host, deliveryHost, state: 'creating' }
   if (store.getItem(key(payment)) || listSavedPayments(store, active.sender, active.chain)
     .some(previous => previous.recipient === recipient && previous.amount === amount)) {
     throw new SavedPaymentError('This payment is already saved. Check it below before sending the same amount again.')

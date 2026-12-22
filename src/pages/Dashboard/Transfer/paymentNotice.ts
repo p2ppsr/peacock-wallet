@@ -2,6 +2,7 @@ import * as Messages from '@bsv/message-box-client';
 import {
   PeerPayClient,
   STANDARD_PAYMENT_MESSAGEBOX,
+  type IncomingPayment,
   type PaymentToken,
   type PeerMessage,
 } from '@bsv/message-box-client';
@@ -53,6 +54,32 @@ function normalize(message: PeerMessage): PeerMessage {
 }
 
 class CompatiblePeerPayClient extends PeerPayClient {
+  // 2.8 refreshes solely by ID. Require the authenticated sender and complete
+  // payment to still match the row the user selected before internalization.
+  private readonly receiving = new Map<string, string>();
+
+  override async acceptPayment(payment: IncomingPayment) {
+    if (this.receiving.has(payment.messageId)) throw new Error('Payment already being received');
+    this.receiving.set(payment.messageId, stringifyBRC100([payment.sender, payment.token]));
+    try {
+      return await super.acceptPayment(payment);
+    } finally {
+      this.receiving.delete(payment.messageId);
+    }
+  }
+
+  override async findIncomingPaymentsByMessageId(id: string, host?: string) {
+    const rows = await super.findIncomingPaymentsByMessageId(id, host);
+    const expected = this.receiving.get(id);
+    if (
+      expected &&
+      (rows.length !== 1 || stringifyBRC100([rows[0].sender, rows[0].token]) !== expected)
+    ) {
+      throw new Error('The incoming payment changed. Review the original before accepting.');
+    }
+    return rows;
+  }
+
   override async listMessages(args: Parameters<PeerPayClient['listMessages']>[0]) {
     const messages = await super.listMessages(args);
     return args.messageBox === STANDARD_PAYMENT_MESSAGEBOX ? messages.map(normalize) : messages;
