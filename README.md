@@ -68,8 +68,21 @@ When a send is interrupted, open **Payments → Send → Saved payments** on the
 same device, with the original wallet and network. **Retry delivery** sends the
 original saved transaction through its relay. **Check wallet record** looks up
 the original transaction if the wallet did not return a complete receipt.
-The Send form shows what the recipient gets. Wallet service and network fees
-can increase the debit.
+The Send form shows what the recipient gets. The built-in wallet also shows
+the total it will deduct with the network and storage fees before signing.
+Review temporarily reserves funds. Cancel releases the reservation after the
+wallet confirms it was removed. Other signers show a variable-fee notice.
+TerraTestNet accepts whole test sats without loading exchange rates.
+
+On Mainnet, choose **Payments → Receive → Copy payment link** and share it
+with the sender. A sender can paste a supported link or use an identity with
+one verified inbox. If routing cannot be confirmed, Peacock asks for the link
+before creating a payment. TerraTestNet always uses its own inbox.
+
+Choose **Accept** to receive funds. To send money back, first verify receipt
+and choose **Review sending it back**. This opens a new payment to the original
+sender. Check the amount and fees before approving. Cancelling the new payment
+keeps the funds you received.
 
 Developers can seed the initial profile with `VITE_WALLET_ENVIRONMENT`; a user's saved
 selection takes precedence on later starts:

@@ -1,8 +1,11 @@
+import { allowedDeliveryHost, BSV_DESKTOP_INBOX, parseReceivingLink, receivingLink, resolvePaymentRoute } from './paymentRoute'
 import { LockingScript, P2PKH, PrivateKey, Transaction, UnlockingScript, type WalletInterface } from '@bsv/sdk'
-import { PeerPayClient } from '@bsv/message-box-client'
+import { WalletPeerPayClient } from './paymentNotice'
+import { MessageBoxClient, PeerPayClient } from '@bsv/message-box-client'
+import { Wallet } from '@bsv/wallet-toolbox-client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { isSavedPaymentStorageKey, prepareWalletEnvironmentSwitch, resolveWalletEnvironment } from '../../../config'
-import { checkSavedPayment, deliverSavedPayment, listSavedPayments, sendSavedPayment, type ActivePaymentWallet } from './savedPayments'
+import { checkSavedPayment, deliverSavedPayment, listSavedPayments, SavedPaymentNotSent, sendSavedPayment, type ActivePaymentWallet } from './savedPayments'
 
 const id = '11111111-0000-4000-8000-000000000000'
 const second = '22222222-0000-4000-8000-000000000000'
@@ -42,7 +45,75 @@ function fixture() {
 
 afterEach(() => vi.restoreAllMocks())
 
+function quoteFixture(commissionPurpose = 'service-charge') {
+  const base = fixture()
+  const reference = 'cGVhY29jaw=='
+  const pendingSignActions: Wallet['pendingSignActions'] = {}
+  const abortAction = vi.fn(async () => ({ aborted: true }))
+  Object.setPrototypeOf(base.wallet, Wallet.prototype)
+  Object.assign(base.wallet, { pendingSignActions, abortAction })
+  base.wallet.createAction.mockImplementation(async args => {
+    const tx = Transaction.fromAtomicBEEF(base.token.transaction)
+    tx.outputs[0].lockingScript = LockingScript.fromHex(args.outputs[0].lockingScript)
+    tx.addOutput({ satoshis: 10, lockingScript: LockingScript.fromHex('51') })
+    tx.addOutput({ satoshis: 14, lockingScript: LockingScript.fromHex('51'), change: true })
+    pendingSignActions[reference] = { reference, tx, amount: 36,
+      dcr: { outputs: [{ vout: 1, providedBy: 'storage', purpose: commissionPurpose, satoshis: 10 }] }
+    } as Wallet['pendingSignActions'][string]
+    return { signableTransaction: { reference, tx: tx.toAtomicBEEF() } }
+  })
+  base.wallet.signAction.mockImplementation(async () => ({ tx: pendingSignActions[reference].tx.toAtomicBEEF() }))
+  const review = vi.fn<NonNullable<ActivePaymentWallet['reviewExactCost']>>(async () => true)
+  const run = () => sendSavedPayment({ ...base.active, reviewExactCost: review }, base.store, recipient, amount, id, undefined, base.relay)
+  return { ...base, reference, pendingSignActions, abortAction, review, run }
+}
+
 describe('saved PeerPay transfers', () => {
+  it.each(['service-charge', 'storage-commission'])('reviews %s before signing the labelled action and delivers one token', async purpose => {
+    const { run, review, wallet, relay, reference } = quoteFixture(purpose)
+    let approve: (value: boolean) => void
+    review.mockImplementation(() => new Promise(resolve => { approve = resolve }))
+    const send = run()
+    await vi.waitFor(() => expect(review).toHaveBeenCalledExactlyOnceWith({ recipientAmount: 25, total: 36, networkFee: 1, storageFee: 10 }))
+    expect(wallet.signAction).not.toHaveBeenCalled()
+    expect(wallet.createAction).toHaveBeenCalledWith(expect.objectContaining({ labels: ['peerpay', `peacock send ${id}`] }), 'wallet.internal')
+    approve(true)
+    await send
+    expect(wallet.signAction).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ reference }), 'wallet.internal')
+    expect(relay.sendMessage).toHaveBeenCalledOnce()
+  })
+
+  it('releases only its pending reference and clears the original saved intent on cancel', async () => {
+    const { run, review, wallet, relay, abortAction, active, store, reference } = quoteFixture()
+    review.mockResolvedValueOnce(false)
+    await expect(run()).rejects.toMatchObject({ cancelled: true })
+    expect(wallet.signAction).not.toHaveBeenCalled()
+    expect(relay.sendMessage).not.toHaveBeenCalled()
+    expect(abortAction).toHaveBeenCalledExactlyOnceWith({ reference }, 'wallet.internal')
+    expect(listSavedPayments(store, active.sender, active.chain)).toEqual([])
+  })
+
+  it('keeps an unknown release in the journal and sends nothing', async () => {
+    const { run, review, wallet, relay, abortAction, active, store } = quoteFixture()
+    review.mockResolvedValueOnce(false)
+    abortAction.mockResolvedValueOnce({ aborted: false })
+    await expect(run()).rejects.not.toBeInstanceOf(SavedPaymentNotSent)
+    expect(wallet.signAction).not.toHaveBeenCalled()
+    expect(relay.sendMessage).not.toHaveBeenCalled()
+    expect(listSavedPayments(store, active.sender, active.chain)[0].state).toBe('creating')
+  })
+
+  it('declines a changed plan before signing', async () => {
+    const { run, review, wallet, abortAction, pendingSignActions, reference } = quoteFixture()
+    review.mockImplementationOnce(async () => {
+      pendingSignActions[reference].amount += 1
+      return true
+    })
+    await expect(run()).rejects.toMatchObject({ cancelled: false })
+    expect(wallet.signAction).not.toHaveBeenCalled()
+    expect(abortAction).toHaveBeenCalledOnce()
+  })
+
   it('runs the installed PeerPay token builder with one labelled action and its matching signature', async () => {
     const { active, store, relay, token, wallet } = fixture()
     const reference = 'cGVhY29jaw=='
@@ -75,6 +146,7 @@ describe('saved PeerPay transfers', () => {
     await deliverSavedPayment(active, store, pending, relay)
     expect(funding.createPaymentToken).toHaveBeenCalledTimes(1)
     expect(relay.sendMessage).toHaveBeenCalledTimes(2)
+    expect(JSON.parse(relay.sendMessage.mock.calls[0][0].body)).toMatchObject({ ...token.customInstructions, customInstructions: token.customInstructions })
     expect(relay.sendMessage.mock.calls[0]).toEqual(relay.sendMessage.mock.calls[1])
     expect(relay.sendMessage.mock.calls[0][1]).toBe(host)
     expect(listSavedPayments(store, active.sender, active.chain)).toEqual([])
@@ -155,5 +227,120 @@ describe('saved PeerPay transfers', () => {
     values.set([...values.keys()][0], '{')
     await expect(sendSavedPayment(active, store, recipient, amount, second, funding, relay)).rejects.toThrow('could not be read')
     expect(funding.createPaymentToken).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('payment notice compatibility', () => {
+  it('accepts either shape over inbox, recheck and live paths and refuses conflicting instructions', async () => {
+    const { active, token } = fixture()
+    const client = new WalletPeerPayClient({ walletClient: active.wallet, messageBoxHost: host, originator: active.originator })
+    const { customInstructions, ...rest } = token
+    const top = { ...rest, ...customInstructions }
+    const message = { messageId: id, sender: recipient, body: JSON.stringify(top), created_at: new Date().toISOString(), updated_at: new Date().toISOString() }
+    const conflicting = { ...message, messageId: 'bad', body: JSON.stringify({ ...top, customInstructions, derivationSuffix: 'AQ==' }) }
+    const nested = { ...message, messageId: second, body: JSON.stringify(token) }
+    const incomplete = { ...message, messageId: 'partial', body: JSON.stringify({ ...token, derivationPrefix: top.derivationPrefix }) }
+    vi.spyOn(MessageBoxClient.prototype, 'listMessages').mockResolvedValue([message, nested, conflicting, incomplete])
+    const list = await client.listIncomingPayments(host)
+    expect(list.map(item => item.messageId)).toEqual([id, second])
+    expect(list[0].token.customInstructions).toEqual(customInstructions)
+    vi.spyOn(MessageBoxClient.prototype, 'listMessagesLite').mockResolvedValue([message])
+    expect(await client.findIncomingPaymentsByMessageId(id, host)).toHaveLength(1)
+    vi.spyOn(MessageBoxClient.prototype, 'listenForLiveMessages').mockImplementation(async ({ onMessage }) => {
+      onMessage(message)
+      onMessage(conflicting)
+    })
+    const onPayment = vi.fn()
+    await client.listenForLivePayments({ onPayment, overrideHost: host })
+    expect(onPayment).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ messageId: id, sender: recipient }))
+  })
+
+  it('redelivers the original legacy bytes and never funds again, even after a failed verification', async () => {
+    const { active, store, values, relay, funding, token } = fixture()
+    relay.sendMessage.mockRejectedValueOnce(new Error('offline'))
+    await expect(sendSavedPayment(active, store, recipient, amount, id, funding, relay)).rejects.toThrow('Delivery is still unconfirmed')
+    const [key, value] = [...values][0]
+    const retry = (body: string) => {
+      values.set(key, JSON.stringify({ ...JSON.parse(value), body }))
+      return deliverSavedPayment(active, store, listSavedPayments(store, active.sender, active.chain)[0], relay)
+    }
+    await expect(retry(JSON.stringify({ ...token, outputIndex: 1 }))).rejects.toThrow('could not be verified')
+    await expect(retry(JSON.stringify({ ...token, ...token.customInstructions, derivationPrefix: 'AQ==' }))).rejects.toThrow('could not be verified')
+    expect(relay.sendMessage).toHaveBeenCalledTimes(1)
+    const original = JSON.stringify(token)
+    await retry(original)
+    expect(relay.sendMessage).toHaveBeenLastCalledWith(expect.objectContaining({ body: original }), host)
+    expect(funding.createPaymentToken).toHaveBeenCalledOnce()
+    expect(listSavedPayments(store, active.sender, active.chain)).toEqual([])
+  })
+})
+
+describe('recipient routing and ticket identity', () => {
+  const main = resolveWalletEnvironment('main').messageBoxHost
+  const advert = (host: string) => ({ host } as Awaited<ReturnType<PeerPayClient['queryAdvertisements']>>[number])
+  const desktopLink = `peerpay:${recipient}?url=${encodeURIComponent(BSV_DESKTOP_INBOX)}&network=main&sats=${amount}`
+
+  it('routes and journals a signed destination before funding, then retries the same notice on the same host', async () => {
+    const { active, wallet, relay, funding, store, token } = fixture()
+    const sender = { ...active, chain: 'main' as const, host: main }
+    wallet.getNetwork.mockResolvedValue({ network: 'mainnet' })
+    const query = vi.spyOn(MessageBoxClient.prototype, 'queryAdvertisements')
+      .mockResolvedValueOnce([advert(BSV_DESKTOP_INBOX), advert(BSV_DESKTOP_INBOX + '/')])
+      .mockResolvedValue([advert(main)])
+    funding.createPaymentToken.mockImplementationOnce(async () => {
+      expect(listSavedPayments(store, sender.sender, sender.chain)[0]).toMatchObject({ state: 'creating', host: main, deliveryHost: BSV_DESKTOP_INBOX })
+      return token
+    })
+    relay.sendMessage.mockRejectedValueOnce(new Error('Lost relay reply'))
+    await expect(sendSavedPayment(sender, store, recipient, amount, id, funding, relay)).rejects.toThrow('still unconfirmed')
+    const [pending] = listSavedPayments(store, sender.sender, sender.chain)
+    await deliverSavedPayment(sender, store, pending, relay)
+    expect(query).toHaveBeenCalledExactlyOnceWith(recipient)
+    expect(funding.createPaymentToken).toHaveBeenCalledOnce()
+    expect(relay.sendMessage.mock.calls[0][1]).toBe(BSV_DESKTOP_INBOX)
+    expect(relay.sendMessage.mock.calls[0]).toEqual(relay.sendMessage.mock.calls[1])
+  })
+
+  it.each([[], [advert(main), advert(BSV_DESKTOP_INBOX)], [advert(host)]].map(routes => ({ routes })))('refuses to fund an unknown, conflicting or test destination on mainnet', async ({ routes }) => {
+    const { active, wallet, store, relay, funding } = fixture()
+    const sender = { ...active, chain: 'main' as const, host: main }
+    wallet.getNetwork.mockResolvedValue({ network: 'mainnet' })
+    vi.spyOn(MessageBoxClient.prototype, 'queryAdvertisements').mockResolvedValue(routes)
+    await expect(sendSavedPayment(sender, store, recipient, amount, id, funding, relay)).rejects.toThrow(/No payment was created.*payment link/)
+    expect(funding.createPaymentToken).not.toHaveBeenCalled()
+    expect(relay.sendMessage).not.toHaveBeenCalled()
+    expect(store.length).toBe(0)
+  })
+
+  it('uses only an explicit matching known payment link and isolates TTN', async () => {
+    const queryAdvertisements = vi.fn()
+    const client = { queryAdvertisements }
+    expect(parseReceivingLink(receivingLink(recipient, 'main')!, 'main')).toMatchObject({ identityKey: recipient, host: main })
+    expect(receivingLink(recipient, 'ttn')).toBeUndefined()
+    await expect(resolvePaymentRoute(client, recipient, 'main', amount, desktopLink)).resolves.toBe(BSV_DESKTOP_INBOX)
+    await expect(resolvePaymentRoute(client, recipient, 'ttn', amount)).resolves.toBe(host)
+    await expect(resolvePaymentRoute(client, recipient, 'ttn', amount, desktopLink)).rejects.toThrow()
+    await expect(resolvePaymentRoute(client, recipient, 'main', amount + 1, desktopLink)).rejects.toThrow()
+    await expect(resolvePaymentRoute(client, owner.toString(), 'main', amount, desktopLink)).rejects.toThrow()
+    expect(queryAdvertisements).not.toHaveBeenCalled()
+    for (const bad of [desktopLink + '&url=' + main, desktopLink + '&sats=2', desktopLink + '&unknown=a', desktopLink.replace('network=main', 'network=ttn'), desktopLink.replace(encodeURIComponent(BSV_DESKTOP_INBOX), 'https://other.example')]) {
+      expect(parseReceivingLink(bad, 'main')).toBeUndefined()
+    }
+    for (const bad of ['http://inbox.bsvblockchain.tech', 'https://127.0.0.1', 'https://box.local', 'https://localhost', 'https://[::1]', main + '?x=1', host]) {
+      expect(allowedDeliveryHost(bad, 'main')).toBe(false)
+    }
+  })
+
+  it('rejects a replaced notice on authenticated recheck before settlement', async () => {
+    const { active, token, wallet } = fixture()
+    const client = new WalletPeerPayClient({ walletClient: active.wallet, messageBoxHost: host, originator: active.originator })
+    const row = { messageId: id, sender: recipient, body: JSON.stringify(token), created_at: new Date().toISOString(), updated_at: new Date().toISOString() }
+    vi.spyOn(MessageBoxClient.prototype, 'listMessages').mockResolvedValue([row])
+    const [selected] = await client.listIncomingPayments(host)
+    vi.spyOn(MessageBoxClient.prototype, 'listMessagesLite').mockResolvedValue([{ ...row, body: JSON.stringify({ ...token, amount: amount + 1 }) }])
+    const acknowledge = vi.spyOn(MessageBoxClient.prototype, 'acknowledgeMessage')
+    await expect(client.acceptPayment(selected)).rejects.toThrow(/changed|exactly once/)
+    expect(acknowledge).not.toHaveBeenCalled()
+    expect(wallet.createAction).not.toHaveBeenCalled()
   })
 })
