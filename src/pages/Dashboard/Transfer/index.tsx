@@ -384,7 +384,7 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, amount
 
   return (
     <Stack spacing={2.5}>
-      {amountToReturn && !lastSent && (
+      {amountToReturn && defaultRecipient === effectiveRecipient && !lastSent && (
         <Alert severity="info">This is a new payment. Review the amount and fees before sending. Cancelling keeps your received funds.</Alert>
       )}
       {lastSent && (
@@ -477,7 +477,7 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, amount
               </Avatar>
               <Box>
                 <Typography variant="body2" fontWeight={600}>
-                  {resolvedIdentity.name ?? 'Unknown identity'}
+                  {resolvedIdentity.name ?? (amountToReturn && defaultRecipient === effectiveRecipient ? 'Original sender' : 'Unknown identity')}
                 </Typography>
                 <Typography variant="caption" color="text.secondary">
                   {shortKey(resolvedIdentity.identityKey)}
@@ -528,7 +528,7 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, amount
         </Alert>
       )}
 
-      <Stack direction="row" spacing={1}>
+      <Stack direction="row" sx={permissionActionColors} spacing={1}>
         <Button
           variant="contained"
           disabled={!canSend}
@@ -551,9 +551,9 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, amount
             <Box>
               <Typography variant="overline" color="text.secondary">Recipient</Typography>
               <Typography variant="body1" fontWeight={600}>
-                {resolvedIdentity?.name ?? 'Unknown identity'}
+                {resolvedIdentity?.name ?? (amountToReturn && defaultRecipient === effectiveRecipient ? 'Original sender' : 'Unknown identity')}
               </Typography>
-              <Typography variant="body2" color="text.secondary">
+              <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
                 {shortKey(effectiveRecipient)}{requested ? ` · ${new URL(requested.host).hostname}` : ''}
               </Typography>
             </Box>
@@ -575,7 +575,7 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, amount
               <Typography variant="body2" color="text.secondary">Network and wallet storage fees can increase the debit.</Typography>}
           </Stack>
         </DialogContent>
-        <DialogActions sx={{ p: 2 }}>
+        <DialogActions sx={{ p: 2, gap: 1, flexWrap: 'wrap', '& button': { minHeight: 44 } }}>
           <Button onClick={closeReview} disabled={sending && feeReview?.phase !== 'reviewing'}>
             Cancel
           </Button>
@@ -903,10 +903,8 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
   const [copied, setCopied] = useState('')
   const [returnDraft, setReturnDraft] = useState<{ client: PeerPayClient; sender: string; amount: number }>()
   const draft = returnDraft?.client === peerPay ? returnDraft : undefined
-  const [activeTab, setActiveTab] = useState<'send' | 'receive' | 'buy'>(() => {
-    const tabParam = new URLSearchParams(location.search).get('tab')
-    return tabParam === 'receive' || tabParam === 'buy' ? tabParam : 'send'
-  })
+  const tabParam = new URLSearchParams(location.search).get('tab')
+  const activeTab = tabParam === 'receive' || tabParam === 'buy' ? tabParam : 'send'
 
   const syncTabToUrl = useCallback((nextTab: 'send' | 'receive' | 'buy') => {
     const params = new URLSearchParams(location.search)
@@ -915,13 +913,8 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
   }, [location.pathname, location.search, navigate])
 
   useEffect(() => {
-    const tabParam = new URLSearchParams(location.search).get('tab')
-    const nextTab = tabParam === 'receive' || tabParam === 'buy' ? tabParam : 'send'
-    if (nextTab !== 'send' && nextTab === activeTab) setReturnDraft(undefined)
-    if (nextTab !== activeTab) {
-      setActiveTab(nextTab)
-    }
-  }, [location.search, activeTab])
+    if (activeTab !== 'send') setReturnDraft(undefined)
+  }, [activeTab])
 
   const refreshGeneration = useRef(0)
   const currentClient = useRef(peerPay)
@@ -1016,7 +1009,6 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
             value={activeTab}
             onChange={(_, value) => {
               const nextTab = value as 'send' | 'receive' | 'buy'
-              setActiveTab(nextTab)
               syncTabToUrl(nextTab)
             }}
             indicatorColor="primary"
@@ -1031,6 +1023,7 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
           <Box sx={{ p: 3 }}>
             {activeTab === 'send' ? (
               <PaymentForm
+                key={identityKey}
                 peerPay={peerPay}
                 messageBoxHost={environment.messageBoxHost}
                 onSent={() => { setReturnDraft(undefined); void fetchPayments() }}
@@ -1058,7 +1051,6 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
             onSendBack={(payment) => {
               if (!peerPay || currentClient.current !== peerPay) return
               setReturnDraft({ client: peerPay, sender: payment.sender, amount: payment.token.amount })
-              setActiveTab('send')
               syncTabToUrl('send')
             }}
             loading={loading}
