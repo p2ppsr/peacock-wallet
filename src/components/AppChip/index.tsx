@@ -37,6 +37,7 @@ const ExpiryText = styled('span')(({ theme }) => ({
 interface AppChipProps {
   label: string
   showDomain?: boolean
+  stacked?: boolean
   clickable?: boolean
   size?: number
   onClick?: (event: React.MouseEvent<HTMLDivElement>) => void
@@ -48,6 +49,7 @@ interface AppChipProps {
 const AppChip: React.FC<AppChipProps> = ({
   label,
   showDomain = false,
+  stacked = false,
   clickable = true,
   size = 1,
   onClick,
@@ -156,6 +158,48 @@ const AppChip: React.FC<AppChipProps> = ({
 
   const handleImageError = () => {
     setImageError(true)
+  }
+
+  if (stacked) {
+    return (
+      <Stack alignItems="center" spacing={1} sx={{ minWidth: 0, maxWidth: '100%', textAlign: 'center' }}>
+        {!imageError ? (
+          <Avatar
+            variant='rounded'
+            sx={{
+              width: 56,
+              height: 56,
+              borderRadius: '14px',
+              backgroundColor: theme.palette.action.hover
+            }}
+          >
+            <Img
+              src={appIconImageUrl}
+              style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+              alt={`${parsedLabel} app icon`}
+              onLoad={handleImageLoad}
+              onError={handleImageError}
+            />
+          </Avatar>
+        ) : (
+          <PlaceholderAvatar
+            name={parsedLabel || label}
+            variant="rounded"
+            size={56}
+          />
+        )}
+        <Typography variant="subtitle1" sx={{ fontWeight: 700, lineHeight: 1.2 }}>
+          {parsedLabel}
+        </Typography>
+        {showDomain && label !== parsedLabel && (
+          <Typography variant="caption" color="text.secondary" sx={{
+            bgcolor: 'action.hover', borderRadius: 2, px: 1, py: 0.25, overflowWrap: 'anywhere'
+          }}>
+            {label}
+          </Typography>
+        )}
+      </Stack>
+    )
   }
 
   return (

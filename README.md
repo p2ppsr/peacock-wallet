@@ -64,15 +64,16 @@ unlock screen or under **Settings → Advanced Settings → Network & services**
 profiles reloads Peacock, keeps local unlock state isolated by network, and clears cached
 wallet views plus pending app connections before the new network starts.
 
+App history shows the recorded wallet change. The available inputs and outputs
+can be incomplete, so history reports the network fee as unavailable. TerraTestNet
+amounts use test sats even when you choose a local currency.
+
 When a send is interrupted, open **Payments → Send → Saved payments** on the
 same device, with the original wallet and network. **Retry delivery** sends the
 original saved transaction through its relay. **Check wallet record** looks up
 the original transaction if the wallet did not return a complete receipt.
 The Send form shows what the recipient gets. Wallet service and network fees
 can increase the debit.
-App history shows the wallet change and the available wallet records. An
-incomplete wallet record reports the network fee as unavailable. TerraTestNet
-amounts use test sats throughout the wallet amount displays.
 
 Developers can seed the initial profile with `VITE_WALLET_ENVIRONMENT`; a user's saved
 selection takes precedence on later starts:
@@ -194,7 +195,7 @@ Follow the [Windows release qualification procedure](./docs/windows-release.md) 
 
 **Available to spend** shows funds the current wallet can use now. An open payment request can temporarily reserve funds. Check Activity and the requesting app before repeating a payment.
 
-**Allow once** releases the current matching requests without saving an access token. **Ask for each action** leaves access decisions to the individual requests. To carry access or a monthly limit with the wallet, choose the separate save action and review the possible transaction and storage fees. The current wallet API cannot quote the exact charge in advance. Manage App shows saved permissions; **Pause on this device** stops new requests from that site across every profile and network in this wallet installation. Its portable permissions stay available on other devices.
+**Allow once** releases the current matching requests without saving an access token. **Ask each time** leaves access decisions to the individual requests. To carry access or a monthly limit with the wallet, choose **Save for future requests…** and review the possible transaction and storage fees. The current wallet API cannot quote the exact charge in advance. Manage App shows saved permissions; **Pause on this device** stops new requests from that site across every profile and network in this wallet installation. Its portable permissions stay available on other devices.
 
 Restoring a separate BRC-38 or encrypted BRC-39 copy preserves the original file. Before using it as the main wallet, the app reconciles available managed outputs against recorded transaction inputs and reads the balance from the restored storage. If they disagree, keep the current wallet active, synchronize the original wallet and export a fresh copy.
 

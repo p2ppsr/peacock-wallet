@@ -1,0 +1,35 @@
+import type { WalletInterface } from '@bsv/sdk'
+import { expect, it, vi } from 'vitest'
+import { RequestInterceptorWallet } from './RequestInterceptorWallet'
+import { WALLET_ACTIVITY_COMMITTED_EVENT } from './walletBalanceEvents'
+
+it('queues backups only after accepted wallet activity', async () => {
+  const events = new EventTarget()
+  const committed = vi.fn()
+  events.addEventListener(WALLET_ACTIVITY_COMMITTED_EVENT, committed)
+  vi.stubGlobal('window', events)
+  try {
+    const txid = '11'.repeat(32)
+    const wallet = {
+      createAction: vi.fn()
+        .mockResolvedValueOnce({ txid })
+        .mockResolvedValueOnce({ sendWithResults: [{ txid, status: 'failed' }] })
+        .mockResolvedValueOnce({ sendWithResults: [{ txid, status: 'unproven' }] }),
+      signAction: vi.fn().mockResolvedValueOnce({ txid }).mockRejectedValueOnce(new Error('not submitted')),
+      internalizeAction: vi.fn().mockResolvedValueOnce({ accepted: false }).mockResolvedValueOnce({ accepted: true })
+    } as unknown as WalletInterface
+    const bridge = new RequestInterceptorWallet(wallet, 'test-profile', vi.fn(), { getItem: () => null })
+    await bridge.createAction({ description: 'Prepare payment', options: { noSend: true } })
+    await bridge.createAction({ description: 'Submit payment', options: { sendWith: [txid] } })
+    const receive = {} as Parameters<WalletInterface['internalizeAction']>[0]
+    await bridge.internalizeAction(receive)
+    expect(committed).not.toHaveBeenCalled()
+    await bridge.createAction({ description: 'Submit payment', options: { sendWith: [txid] } })
+    await bridge.signAction({ reference: 'test', spends: {} })
+    await expect(bridge.signAction({ reference: 'test', spends: {} })).rejects.toThrow('not submitted')
+    await bridge.internalizeAction(receive)
+    expect(committed).toHaveBeenCalledTimes(3)
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})

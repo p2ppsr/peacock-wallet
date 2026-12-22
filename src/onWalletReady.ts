@@ -1,3 +1,4 @@
+import { walletErrorBody } from './walletErrorBody';
 import {
   WalletInterface,
   CreateActionArgs,
@@ -23,7 +24,6 @@ import {
   DiscoverByIdentityKeyArgs,
   DiscoverByAttributesArgs,
   GetHeaderArgs,
-  WalletError
 } from '@bsv/sdk';
 import { listen, emit } from '@tauri-apps/api/event'
 import { invoke } from '@tauri-apps/api/core'
@@ -287,35 +287,6 @@ export const onWalletReady = async (
         origin = parseBridgeOrigin(headers);
       } catch (error) {
         throw toHttpRequestError(error);
-      }
-
-      function walletErrorBody(error: unknown): Record<string, unknown> {
-        const json = WalletError.unknownToJson(error);
-        let body: Record<string, unknown>;
-        try {
-          body = JSON.parse(json);
-        } catch {
-          body = {
-            message: error instanceof Error ? error.message : String(error)
-          };
-        }
-
-        const message = typeof body.message === 'string'
-          ? body.message
-          : error instanceof Error
-            ? error.message
-            : String(error);
-
-        if (message.includes('seekPermission=false')) {
-          return {
-            ...body,
-            code: body.code ?? 'WALLET_PERMISSION_REQUIRED',
-            message,
-            retryable: true
-          };
-        }
-
-        return body;
       }
 
       function responseFromError(error: unknown, method: string): { request_id: number; status: number; body: unknown } {

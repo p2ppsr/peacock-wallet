@@ -26,7 +26,7 @@ import PageHeader from '../../../components/PageHeader'
 import { openUrl } from '../../../utils/openUrl'
 
 import { AppCatalog as AppCatalogAPI } from 'metanet-apps'
-import type { PublishedApp } from 'metanet-apps/src/types'
+import type { PublishedApp } from 'metanet-apps'
 import CounterpartyChip from '../../../components/CounterpartyChip'
 import AppLogo from '../../../components/AppLogo';
 import useSxStyles from '../../../utils/useSxStyles'

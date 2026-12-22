@@ -1,5 +1,5 @@
 /* eslint-disable react/prop-types */
-import { useState, useMemo, type FC } from 'react';
+import { useId, useState, useMemo, type FC } from 'react';
 import {
   Accordion,
   AccordionSummary,
@@ -98,16 +98,7 @@ const Action: FC<ActionProps> = ({
     } as const
   }, [theme]);
 
-  const determineAmountColor = (amount: string | number): string => {
-    const amountAsString = amount.toString()[0];
-    if (amountAsString !== '-' && !isNaN(Number(amountAsString))) {
-      return 'green';
-    } else if (amountAsString === '-') {
-      return 'red';
-    } else {
-      return 'black';
-    }
-  };
+  const detailsId = useId();
 
   const handleExpand = () => {
     if (isExpanded !== undefined) {
@@ -145,14 +136,14 @@ const Action: FC<ActionProps> = ({
       <AccordionSummary
         style={{ boxShadow: '0 4px 8px rgba(0, 0, 0, 0.1)' }}
         expandIcon={<ExpandMoreIcon />}
-        aria-controls="transaction-details-content"
-        id="transaction-details-header"
+        aria-controls={detailsId}
+        id={`${detailsId}-header`}
       >
         <Grid container direction="column">
           <Grid>
             <Typography
               variant="h5"
-              style={{ color: 'textPrimary', wordBreak: 'break-all' }}
+              sx={{ color: 'text.primary', overflowWrap: 'anywhere' }}
             >
               {description}
             </Typography>
@@ -160,8 +151,8 @@ const Action: FC<ActionProps> = ({
           <Grid>
             <Grid container justifyContent="space-between">
               <Grid>
-                <Typography variant="h6" style={{ color: determineAmountColor(amount) }}>
-                  <AmountDisplay showPlus>{amount}</AmountDisplay>
+                <Typography variant="h6" sx={{ color: 'text.primary', overflowWrap: 'anywhere' }}>
+                  <AmountDisplay readOnly showPlus>{amount}</AmountDisplay>
                 </Typography>
               </Grid>
             </Grid>

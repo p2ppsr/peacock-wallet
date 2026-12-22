@@ -4,8 +4,6 @@ import { useRef } from 'react'
 import { useContext, useEffect, useMemo, useState } from 'react'
 import {
   DialogContent,
-  DialogActions,
-  Button,
   Typography,
   Divider,
   Box,
@@ -15,6 +13,7 @@ import {
   FormControlLabel
 } from '@mui/material'
 import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline'
+import { PermissionDecisionActions } from '../PermissionDecisionActions'
 import CustomDialog from '../CustomDialog'
 import AppChip from '../AppChip'
 import CounterpartyChip from '../CounterpartyChip'
@@ -87,24 +86,24 @@ const CounterpartyPermissionHandler = () => {
       title="Trust This Person?"
       onClose={handleDeny}
     >
-      <DialogContent>
+      <DialogContent sx={{ flex: 'none', overflow: 'visible', px: { xs: 0, sm: 2 } }}>
         <Stack spacing={2}>
           <Stack spacing={1} alignItems="center">
             <Stack direction="row" spacing={1} alignItems="center" justifyContent="center" flexWrap="wrap">
               <Box sx={{ opacity: 0.9 }}>
-                <AppChip size={1.7} showDomain label={originator || 'unknown'} clickable={false} />
+                <AppChip stacked showDomain label={originator || 'unknown'} clickable={false} />
               </Box>
               <CounterpartyChip counterparty={counterparty} label={counterpartyLabel || 'Counterparty'} layout="compact" clickable={false} />
             </Stack>
             <Typography variant="caption" color="text.secondary" sx={{ textAlign: 'center' }}>
-              You are about to trust this counterparty for specific Level 2 protocols when using this app.
+              This app wants to connect with the person or service shown above.
             </Typography>
           </Stack>
 
           <Divider />
 
           <Typography variant="body1" sx={{ lineHeight: 1.6 }}>
-            Select which protocol capabilities you want to allow for this person.
+            Uncheck anything you don’t want to save.
           </Typography>
 
           {Array.isArray(protocolItems) && protocolItems.length > 0 && (
@@ -159,15 +158,17 @@ const CounterpartyPermissionHandler = () => {
         <Box sx={{ mb: 3, py: 0.5, background: deterministicColor(JSON.stringify(currentRequest)) }} />
       </Tooltip>
 
-      <DialogActions sx={{ justifyContent: 'space-between' }}>
-        <Button onClick={handleDeny} variant="outlined" color="inherit">
-          Deny
-        </Button>
-        <Button variant="contained" onClick={() => void handleGrant(false)}>Ask for each action</Button>
-        <Button onClick={() => void handleGrant(true)} variant="contained" color="primary">
-          Allow Selected
-        </Button>
-      </DialogActions>
+      <PermissionDecisionActions
+        id="counterparty-permission"
+        denyLabel="Don’t trust"
+        allowLabel="Ask each time"
+        allowId="counterparty-permission-ask"
+        saveUnavailable={checkedProtocolKeys.size ? undefined : 'No permissions to save.'}
+        saveId="counterparty-permission-allow"
+        onDeny={handleDeny}
+        onAllow={() => void handleGrant(false)}
+        onSave={() => void handleGrant(true)}
+      />
     </CustomDialog>
   )
 }

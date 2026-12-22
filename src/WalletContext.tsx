@@ -1,3 +1,6 @@
+import { WalletStorageIdb } from './walletStorageIdb'
+import { WALLET_ACTIVITY_COMMITTED_EVENT } from './walletBalanceEvents'
+import { InactiveWalletLocationError, requireActiveLocation } from './walletLocationError'
 import { authenticatedWalletProfile } from './authenticatedWalletProfile'
 import { reviewFundedPermissionChanges } from './permissionFeeConsent'
 import { DEVICE_BACKUP_PREFERENCES_KEY, loadDeviceBackupPreferences, saveDeviceBackupPreferences, resolveBackupPreferences, reconcileBackupPreferences, missingPreferredBackups, type DeviceBackupPreferences, type ResolvedBackupPreferences } from './walletStoragePreferences'
@@ -1189,7 +1192,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
       const { publicKey } = await wallet.getPublicKey({ identityKey: true })
       storageSyncProgressReporterRef.current?.('Opening the saved device backup location...')
       const binding = await resolveLocalWalletDatabase(localStorage, chain, publicKey, localStorageIdentityKey, existingLocal)
-      const provider = new StorageIdb({
+      const provider = new WalletStorageIdb({
         chain,
         commissionSatoshis: 0,
         commissionPubKeyHex: undefined,
@@ -1493,10 +1496,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
       // Wallet Toolbox returns its currently persisted active provider first;
       // that is not necessarily the configured primary. Resolve by target and
       // require exactly one enabled active provider after reconciliation.
-      const activePrimary = findStoreForTarget(storageManager.getStores(), storageConfig.primary)
-      if (!storageManager.isActiveEnabled || !activePrimary?.isActive || !activePrimary.isEnabled) {
-        throw new Error('Your configured main wallet location is not active. Reconcile the existing wallet locations before making new changes.')
-      }
+      requireActiveLocation(storageManager.getStores(), storageManager.isActiveEnabled, storageConfig)
 
       let reconciledConfig = storageConfig
       if (
@@ -1685,7 +1685,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
         surface: 'wallet-lifecycle',
         context: { network: selectedNetwork }
       })
-      toast.error("Failed to build wallet: " + error.message);
+      if (!(error instanceof InactiveWalletLocationError)) toast.error("Failed to build wallet: " + error.message);
       throw error;
     } finally {
       storageProfileChangingRef.current = false
@@ -2207,13 +2207,27 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
         // The operation already records bounded diagnostics and provider status.
       })
     }
+    let active = true
+    let activityTimer: number | undefined
+    const onCommittedActivity = () => {
+      window.clearTimeout(activityTimer)
+      activityTimer = window.setTimeout(() => {
+        void storageOperationDoneRef.current.then(() => {
+          if (active && !storageProfileChangingRef.current) retry()
+        })
+      }, 1_000)
+    }
     const initialRetry = window.setTimeout(retry, 0)
     const interval = window.setInterval(retry, 5 * 60 * 1000)
     window.addEventListener('online', retry)
+    window.addEventListener(WALLET_ACTIVITY_COMMITTED_EVENT, onCommittedActivity)
     return () => {
+      active = false
+      window.clearTimeout(activityTimer)
       window.clearTimeout(initialRetry)
       window.clearInterval(interval)
       window.removeEventListener('online', retry)
+      window.removeEventListener(WALLET_ACTIVITY_COMMITTED_EVENT, onCommittedActivity)
     }
   }, [managers.storageConnections, storageConfig.backups.length, storageConfig.pendingOperation, backupPreferences.mode, backupPreferences.automatic, deviceBackupPreferences])
 

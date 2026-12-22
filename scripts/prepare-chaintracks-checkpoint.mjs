@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { downloadCheckpoint } from './download-chaintracks-checkpoint.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const manifestPath = resolve(root, 'config/chaintracks-checkpoint.json');
@@ -59,10 +60,7 @@ for (const file of manifest.files) {
   if (valid) continue;
 
   const source = `${manifest.sourceUrl.replace(/\/$/, '')}/${encodeURIComponent(file.fileName)}`;
-  const response = await fetch(source, { signal: AbortSignal.timeout(120000) });
-  if (!response.ok)
-    throw new Error(`Checkpoint download failed (${response.status}) for ${source}`);
-  const bytes = new Uint8Array(await response.arrayBuffer());
+  const bytes = await downloadCheckpoint(source);
   const digest = createHash('sha256').update(bytes).digest('base64');
   if (bytes.byteLength !== expectedBytes || digest !== file.sha256Base64) {
     throw new Error(`Checkpoint validation failed for ${file.fileName}.`);

@@ -10,6 +10,19 @@ import {
 } from '@mui/material';
 import { WalletContext } from '../WalletContext';
 
+export const permissionActionColors = {
+  '& .MuiButton-outlined:not(.Mui-disabled)': { color: 'text.primary' },
+  '& .MuiButton-contained:not(.Mui-disabled)': {
+    backgroundImage: 'linear-gradient(120deg, #086F68, #35658F)',
+    color: '#FFFFFF',
+  },
+  '& .MuiButton-root.Mui-focusVisible': {
+    outline: '2px solid',
+    outlineColor: 'text.primary',
+    outlineOffset: 2,
+  },
+};
+
 /* --------------------------------------------------------------------
  *                         Theme Type Augmentation
  * ------------------------------------------------------------------ */
@@ -419,8 +432,19 @@ export function AppThemeProvider({ children }: ThemeProps) {
           },
         },
         MuiDialogActions: {
+          defaultProps: { disableSpacing: true },
           styleOverrides: {
             root: {
+              // Wrap controls as units before a long action can squeeze its neighbours.
+              flexWrap: 'wrap',
+              gap: 8,
+              '& > .MuiButton-root': {
+                minHeight: 44,
+                maxWidth: '100%',
+                whiteSpace: 'normal',
+                overflowWrap: 'normal',
+                wordBreak: 'normal',
+              },
               borderTop: `1px solid ${isLight ? 'rgba(17,17,26,0.08)' : 'rgba(255,255,255,0.08)'}`,
               padding: '24px',
             },
