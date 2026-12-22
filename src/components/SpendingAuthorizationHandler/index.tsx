@@ -20,6 +20,8 @@ import {
 } from '@mui/material'
 import { InfoOutlined } from '@mui/icons-material'
 import AmountDisplay from '../AmountDisplay'
+import { permissionActionGrid, permissionButton } from '../PermissionDecisionActions'
+import { permissionActionColors } from '../Theme'
 import CustomDialog from '../CustomDialog'
 import { WalletContext } from '../../WalletContext'
 import { Services } from '@bsv/wallet-toolbox-client'
@@ -130,7 +132,7 @@ const SpendingAuthorizationHandler: React.FC = () => {
       open={spendingAuthorizationModalOpen}
       title="Permission needed"
     >
-      <DialogContent sx={{ pt: 0 }}>
+      <DialogContent sx={{ pt: 0, px: 0, flex: 'none', overflow: 'visible' }}>
         <Stack spacing={2}>
           <PermissionHeader
             appDomain={currentPerm.originator}
@@ -294,101 +296,77 @@ const SpendingAuthorizationHandler: React.FC = () => {
           )}
         </Stack>
 
-        <Box sx={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          mt: 3,
-          px: 2
-        }}>
+      </DialogContent>
+      <Box sx={{ ...permissionActionColors, flexShrink: 0, pt: 2, pb: 1 }}>
+        <Box sx={permissionActionGrid}>
           <Button
-            variant="text"
+            sx={permissionButton}
+            variant="outlined"
             color="inherit"
             onClick={handleCancel}
-            aria-label="Deny spending request"
             data-testid="spending-prompt-deny"
             data-proofrun="spending-prompt-deny"
-            sx={{
-              height: '40px'
-            }}
           >
-            No, keep blocked
+            Don’t allow
           </Button>
-
           {isSpendingLimitIncrease ? (
-            // Simple approve button for spending limit increases
             <Button
+              sx={permissionButton}
               variant="contained"
               color="primary"
               onClick={() => handleGrant({ singular: false, amount: currentPerm.authorizationAmount })}
-              aria-label="Approve spending limit increase"
               data-testid="spending-prompt-approve-increase"
               data-proofrun="spending-prompt-approve-increase"
-              sx={{
-                minWidth: '120px',
-                height: '40px'
-              }}
             >
-              Approve increase
+              Raise limit
             </Button>
           ) : isCreateSpendingLimit ? (
-            // Simple approve button for creating spending limits
             <Button
+              sx={permissionButton}
               variant="contained"
               color="primary"
               onClick={() => handleGrant({ singular: false, amount: currentPerm.authorizationAmount })}
-              aria-label="Set spending limit"
               data-testid="spending-prompt-set-limit"
               data-proofrun="spending-prompt-set-limit"
-              sx={{
-                minWidth: '120px',
-                height: '40px'
-              }}
             >
               Set limit
             </Button>
           ) : (
-            // Original buttons for regular spending requests
-            <>
-              <Tooltip
-                title="Auto-approve future payments in this app up to this limit. You can revoke anytime."
-                arrow
-                placement="top"
-              >
-                <Button
-                  variant="outlined"
-                  color="warning"
-                  onClick={() => handleGrant({ singular: false, amount: determineUpgradeAmount(currentPerm.amountPreviouslyAuthorized) })}
-                  aria-label="Allow future spending up to this limit"
-                  data-testid="spending-prompt-allow-up-to"
-                  data-proofrun="spending-prompt-allow-up-to"
-                  sx={{
-                    minWidth: '120px',
-                    height: '40px',
-                    gap: 0.5
-                  }}
-                  endIcon={<InfoOutlined sx={{ fontSize: '16px !important' }} />}
-                >
-                  Allow up to &nbsp;<AmountDisplay showFiatAsInteger>{determineUpgradeAmount(currentPerm.amountPreviouslyAuthorized)}</AmountDisplay>
-                </Button>
-              </Tooltip>
-
-              <Button
-                  variant="contained"
-                  color="success"
-                  onClick={() => handleGrant({ singular: true })}
-                  aria-label="Approve this spend"
-                  data-testid="spending-prompt-spend"
-                  data-proofrun="spending-prompt-spend"
-                  sx={{
-                    height: '40px'
-                  }}
-                >
-                  Allow once
-                </Button>
-            </>
+            <Button
+              sx={permissionButton}
+              variant="contained"
+              color="primary"
+              onClick={() => handleGrant({ singular: true })}
+              data-testid="spending-prompt-spend"
+              data-proofrun="spending-prompt-spend"
+            >
+              Allow once
+            </Button>
           )}
         </Box>
-      </DialogContent>
+        {!isSpendingLimitIncrease && !isCreateSpendingLimit && (
+          <Tooltip
+            describeChild
+            title="Auto-approve future payments in this app up to this limit. You can revoke anytime."
+            arrow
+            placement="top"
+          >
+            <Button
+              variant="text"
+              fullWidth
+              sx={{ ...permissionButton, mt: 0.5, textDecoration: 'underline' }}
+              onClick={() => handleGrant({ singular: false, amount: determineUpgradeAmount(currentPerm.amountPreviouslyAuthorized) })}
+              data-testid="spending-prompt-allow-up-to"
+              data-proofrun="spending-prompt-allow-up-to"
+              endIcon={<InfoOutlined sx={{ fontSize: '16px !important' }} />}
+            >
+              <span>
+                Allow up to <AmountDisplay readOnly showFiatAsInteger>{determineUpgradeAmount(currentPerm.amountPreviouslyAuthorized)}</AmountDisplay> per month
+              </span>
+            </Button>
+          </Tooltip>
+        )}
+      </Box>
     </CustomDialog>
   )
 }

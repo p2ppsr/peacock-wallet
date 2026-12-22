@@ -11,6 +11,7 @@ export interface FeeDecision {
   requestID?: string
   amount?: number
   origin?: string
+  count?: number
 }
 
 interface Pending extends FeeDecision {
@@ -54,15 +55,16 @@ export function reviewFundedPermissionChanges(manager: WalletPermissionsManager,
   manager.grantGroupedPermission = async args => {
     const options = structuredClone(args)
     const { protocolPermissions, basketAccess, certificateAccess, spendingAuthorization } = options.granted
-    if (protocolPermissions?.length || basketAccess?.length || certificateAccess?.length || spendingAuthorization) {
-      await ask({ manager, action: 'Save access', requestID: options.requestID, amount: spendingAuthorization?.amount })
+    const count = (protocolPermissions?.length ?? 0) + (basketAccess?.length ?? 0) + (certificateAccess?.length ?? 0) + Number(!!spendingAuthorization)
+    if (count) {
+      await ask({ manager, action: 'Save access', requestID: options.requestID, amount: spendingAuthorization?.amount, count })
     }
     return group(options)
   }
   const counterparty = manager.grantCounterpartyPermission.bind(manager)
   manager.grantCounterpartyPermission = async args => {
     const options = structuredClone(args)
-    if (options.granted.protocols.length) await ask({ manager, action: 'Save access', requestID: options.requestID })
+    if (options.granted.protocols.length) await ask({ manager, action: 'Save access', requestID: options.requestID, count: options.granted.protocols.length })
     return counterparty(options)
   }
   const revoke = manager.revokePermission.bind(manager)

@@ -1,6 +1,7 @@
 import { useSingleAccessDecision } from '../../hooks/useSingleAccessDecision'
 import { useContext } from 'react'
-import { DialogContent, DialogActions, Button, Typography, Stack } from '@mui/material'
+import { DialogContent, Typography, Stack } from '@mui/material'
+import { PermissionDecisionActions } from '../PermissionDecisionActions'
 import CustomDialog from '../CustomDialog'
 import ShoppingBasketIcon from '@mui/icons-material/ShoppingBasket'
 import { WalletContext } from '../../WalletContext'
@@ -87,7 +88,7 @@ const BasketAccessHandler = () => {
             onClose={handleDeny} // If the user closes via the X, treat as "deny"
             icon={<ShoppingBasketIcon fontSize="medium" />}
         >
-            <DialogContent sx={{ pt: 0 }}>
+            <DialogContent sx={{ flex: 'none', overflow: 'visible', pt: 0, px: { xs: 0, sm: 2 } }}>
                 <Stack spacing={2}>
                     <PermissionHeader
                         appDomain={originator || 'Unknown app'}
@@ -125,21 +126,13 @@ const BasketAccessHandler = () => {
                 </Stack>
             </DialogContent>
 
-            <DialogActions sx={{ justifyContent: 'space-between' }}>
-                <Button
-                    onClick={handleDeny}
-                    variant="text"
-                    color="inherit"
-                >
-                    No, keep blocked
-                </Button>
-                <Button disabled={granting} variant="outlined" onClick={() => void grant(true)}>Save access…</Button>
-        <Button
-                    disabled={granting} onClick={() => void grant(false)}
-                    variant="contained"
-                    color="primary"
-                >Allow once</Button>
-            </DialogActions>
+            <PermissionDecisionActions
+              id="basket-permission"
+              onDeny={handleDeny}
+              onAllow={() => void grant(false)}
+              onSave={() => void grant(true)}
+              busy={granting}
+            />
         </CustomDialog>
     )
 }

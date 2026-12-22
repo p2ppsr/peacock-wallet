@@ -2,25 +2,23 @@ import { useRef } from 'react'
 import { toast } from 'react-toastify'
 import { PermissionFeeCancelled, verifySavedLimit } from '../../permissionFeeConsent'
 import { notifyWalletBalanceUpdated } from '../../walletBalanceEvents'
-import { useState, useEffect, useContext, useMemo, useCallback, type ReactNode } from 'react'
+import { useState, useEffect, useContext, useMemo, useCallback } from 'react'
 import {
   DialogContent,
-  DialogActions,
   Button,
   Typography,
-  CircularProgress,
   Box,
   List,
   ListItem,
   ListItemIcon,
   ListItemText,
-  Divider,
   Checkbox,
   TextField,
   FormControlLabel,
   InputAdornment
 } from '@mui/material'
 import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline'
+import { PermissionDecisionActions } from '../PermissionDecisionActions'
 import CustomDialog from '../CustomDialog'
 import { WalletContext, WalletContextValue } from '../../WalletContext'
 import { UserContext, UserContextValue } from '../../UserContext'
@@ -147,10 +145,13 @@ const GroupPermissionHandler = () => {
     return `${type}|${verifier}|${fields}`
   }
 
-  const spendingAmountNumber = useMemo(() => {
-    const n = Number(spendingAmount)
-    return Number.isFinite(n) ? n : NaN
-  }, [spendingAmount])
+  const hasAccess = checkedProtocolKeys.size + checkedBasketKeys.size + checkedCertificateKeys.size > 0
+  const invalidLimit = spendingEnabled && (
+    !spendingAmount.trim() || spendingAmountSats === null || !Number.isSafeInteger(spendingAmountSats) || spendingAmountSats <= 0
+  )
+  const saveUnavailable = invalidLimit
+    ? 'Enter a positive monthly limit or turn off automatic payments.'
+    : !hasAccess && !spendingEnabled ? 'No permissions to save.' : undefined
 
   const inputStep = useMemo(() => {
     if (!fiatRatesReady && unit.kind === 'fiat') return 1
@@ -233,10 +234,10 @@ const GroupPermissionHandler = () => {
       toast.error('Couldn’t confirm the request. Check its status in the app.')
     } finally { decisionInProgress.current = false; setIsGranting(false) }
   }
-  const handleCancel = () => finishWithoutSaving(false)
+  const askEachTime = () => finishWithoutSaving(false)
 
-  const handleGrant = async () => {
-    if (decisionInProgress.current) return
+  const handleGrant = async (button: HTMLButtonElement) => {
+    if (decisionInProgress.current || saveUnavailable) return
     decisionInProgress.current = true
     setIsGranting(true)
     try {
@@ -248,10 +249,7 @@ const GroupPermissionHandler = () => {
       }
 
       if (spendingAuthorization && spendingEnabled) {
-        if (typeof spendingAmountSats !== 'number' || !Number.isFinite(spendingAmountSats) || spendingAmountSats < 0) {
-          setIsGranting(false)
-          return
-        }
+        if (spendingAmountSats === null) return
         granted.spendingAuthorization = {
           amount: spendingAmountSats,
           description: spendingAuthorization.description
@@ -273,7 +271,11 @@ const GroupPermissionHandler = () => {
           }
           grantedSuccessfully = true
         } catch (error) {
-          if (error instanceof PermissionFeeCancelled) return
+          if (error instanceof PermissionFeeCancelled) {
+            // Restore keyboard focus after the disabled button becomes available again.
+            requestAnimationFrame(() => button.focus())
+            return
+          }
           toast.error('Couldn’t confirm the saved choices. Check Manage App before trying again.')
           advanceGroupQueue(requestID)
         }
@@ -388,34 +390,25 @@ const GroupPermissionHandler = () => {
   }, [groupPermissionRequests, advanceGroupQueue, requestID, formatInputFromSats])
 
   const handleDialogClose = (_event: any, reason?: string) => {
-    if (reason === 'backdropClick' || reason === 'escapeKeyDown') return
-    handleCancel()
+    // Close and Escape decline this request, as on mobile. Only an explicit
+    // "Ask each time" should continue to individual prompts.
+    if (reason !== 'backdropClick') void finishWithoutSaving(true)
   }
 
-  // Helper to generate permission summary text
-  const getPermissionSummary = () => {
-    const items: ReactNode[] = []
-    if (isPeerGroupedRequest && peerCounterparty) items.push('Trust the counterparty shown above')
-    if (protocolPermissions.length > 0) items.push('Use your wallet identity to sign and encrypt data')
-    if (basketAccess.length > 0) items.push('Store and access data in your wallet')
-    if (certificateAccess.length > 0) items.push('View your identity credentials')
-    if (spendingAuthorization) {
-      items.push(
-        <span>
-          Spend up to <AmountDisplay showFiatAsInteger>{spendingAuthorization.amount}</AmountDisplay>
-        </span>
-      )
-    }
-    return items
-  }
+  // Show only the access that would be saved, including after customization.
+  const summary = [
+    checkedProtocolKeys.size > 0 && 'Use your wallet identity to sign and encrypt data',
+    checkedBasketKeys.size > 0 && 'Store and access data in your wallet',
+    checkedCertificateKeys.size > 0 && 'View your identity credentials'
+  ].filter((item): item is string => typeof item === 'string')
 
   // Generate app-specific context message
   const getContextMessage = () => {
     const appName = originator || 'This app'
     if (isPeerGroupedRequest && peerCounterparty) {
-      return `${appName} wants you to trust the counterparty shown above for the permissions below.`
+      return `How should ${appName} request access for this person or service?`
     }
-    return `${appName} wants to use your wallet to manage identity, data, and transactions.`
+    return `How should ${appName} ask for access?`
   }
 
   return (
@@ -426,11 +419,11 @@ const GroupPermissionHandler = () => {
       fullWidth
       title={isPeerGroupedRequest ? 'Trust This Peer?' : 'App Permissions Request'}
     >
-      <DialogContent>
+      <DialogContent sx={{ flex: 'none', overflow: 'visible', px: { xs: 0, sm: 2 } }}>
         <Box sx={{ textAlign: 'center', mb: 3 }}>
           {originator && (
             <AppChip
-              size={2.5}
+              stacked
               showDomain
               label={originator}
               clickable={false}
@@ -458,25 +451,23 @@ const GroupPermissionHandler = () => {
           {getContextMessage()}
         </Typography>
 
-        <Typography variant='subtitle2' sx={{ mb: 2, fontWeight: 600 }}>
-          This allows it to:
-        </Typography>
-
-        <List sx={{ mb: 2 }}>
-          {getPermissionSummary().map((item, i) => (
-            <ListItem key={i} sx={{ py: 1.5 }}>
-              <ListItemIcon>
-                <CheckCircleOutlineIcon color='primary' />
-              </ListItemIcon>
-              <ListItemText primary={item} primaryTypographyProps={{ variant: 'body1' }} />
-            </ListItem>
-          ))}
-        </List>
+        {summary.length > 0 && (
+          <List sx={{ mb: 2 }}>
+            {summary.map(item => (
+              <ListItem key={item} sx={{ py: 1 }}>
+                <ListItemIcon>
+                  <CheckCircleOutlineIcon color='primary' />
+                </ListItemIcon>
+                <ListItemText primary={item} />
+              </ListItem>
+            ))}
+          </List>
+        )}
 
         {spendingAuthorization && (
           <Box sx={{ mt: 3, p: 2, bgcolor: 'action.hover', borderRadius: 1 }}>
             <Typography variant='subtitle2' sx={{ mb: 0.5 }}>
-              Spending Authorization
+              Monthly spending limit
             </Typography>
             <FormControlLabel
               control={
@@ -484,13 +475,13 @@ const GroupPermissionHandler = () => {
                   checked={spendingEnabled}
                   onChange={(e) => setSpendingEnabled(e.target.checked)}
                   inputProps={{
-                    'aria-label': 'Enable grouped spending authorization'
+                    'aria-label': 'Enable automatic payments'
                   }}
                   data-testid="group-permission-spending-enabled"
                   data-proofrun="group-permission-spending-enabled"
                 />
               }
-              label='Enable automatic spending'
+              label='Enable automatic payments'
             />
             {spendingEnabled && (
               <Box sx={{ mt: 1 }}>
@@ -522,40 +513,40 @@ const GroupPermissionHandler = () => {
                     startAdornment: <InputAdornment position="start">{adornmentLabel}</InputAdornment>
                   }}
                   helperText={
-                    Number.isFinite(spendingAmountNumber) && typeof spendingAmountSats === 'number' && Number.isFinite(spendingAmountSats)
+                    !invalidLimit
                       ? (
                         <>
-                          Spend up to <AmountDisplay showFiatAsInteger>{spendingAmountSats}</AmountDisplay> without additional confirmation
+                          Spend up to <AmountDisplay showFiatAsInteger>{spendingAmountSats}</AmountDisplay> per month without asking again
                         </>
                       )
-                      : 'Enter a valid number'
+                      : 'Enter a positive amount'
                   }
-                  error={spendingEnabled && (!Number.isFinite(spendingAmountNumber) || spendingAmountNumber < 0 || typeof spendingAmountSats !== 'number' || !Number.isFinite(spendingAmountSats))}
+                  error={invalidLimit}
                 />
               </Box>
             )}
           </Box>
         )}
 
-        <Divider sx={{ my: 2 }} />
-
-        <Button
-          onClick={() => setShowDetails(s => !s)}
-          variant='text'
-          size='small'
-          aria-label={showDetails ? 'Hide grouped permission details' : 'Show grouped permission details'}
-          data-testid="group-permission-toggle-details"
-          data-proofrun="group-permission-toggle-details"
-        >
-          {showDetails ? 'Hide details' : 'Show details'}
-        </Button>
-
+        {(protocolPermissions.length > 0 || basketAccess.length > 0 || certificateAccess.length > 0) && (
+          <Button
+            onClick={() => setShowDetails(s => !s)}
+            variant="text"
+            sx={{ mt: 1, minHeight: 44, px: 1, overflowWrap: 'normal' }}
+            size="small"
+            aria-expanded={showDetails}
+            data-testid="group-permission-toggle-details"
+            data-proofrun="group-permission-toggle-details"
+          >
+            {showDetails ? 'Hide options' : 'Customize access'}
+          </Button>
+        )}
         {showDetails && (
           <Box sx={{ mt: 1 }}>
             {protocolPermissions.length > 0 && (
               <Box sx={{ mb: 2 }}>
                 <Typography variant='subtitle2' gutterBottom>
-                  Protocol Access ({protocolPermissions.length})
+                  App features ({protocolPermissions.length})
                 </Typography>
                 {protocolPermissions.map((x, i) => (
                   <Box key={i} sx={{ ml: 2, mb: 1 }}>
@@ -608,7 +599,7 @@ const GroupPermissionHandler = () => {
             {certificateAccess.length > 0 && (
               <Box sx={{ mb: 2 }}>
                 <Typography variant='subtitle2' gutterBottom>
-                  Certificate Access ({certificateAccess.length})
+                  Verified details ({certificateAccess.length})
                 </Typography>
                 {certificateAccess.map((x, i) => (
                   <Box key={i} sx={{ ml: 2, mb: 1 }}>
@@ -659,7 +650,7 @@ const GroupPermissionHandler = () => {
             {basketAccess.length > 0 && (
               <Box sx={{ mb: 2 }}>
                 <Typography variant='subtitle2' gutterBottom>
-                  Basket Access ({basketAccess.length})
+                  Saved app data ({basketAccess.length})
                 </Typography>
                 {basketAccess.map((x, i) => (
                   <Box key={i} sx={{ ml: 2, mb: 1 }}>
@@ -701,39 +692,18 @@ const GroupPermissionHandler = () => {
           </Box>
         )}
       </DialogContent>
-      <DialogActions
-        style={{
-          justifyContent: 'space-around',
-          padding: '1em',
-          flex: 'none'
-        }}
-      >
-        <Button
-          onClick={() => void finishWithoutSaving(true)}
-          variant='outlined'
-          disabled={isGranting}
-          size='large'
-          aria-label={isPeerGroupedRequest ? 'Deny peer trust request' : 'Deny grouped app permission request'}
-          data-testid="group-permission-deny"
-          data-proofrun="group-permission-deny"
-        >
-          Deny
-        </Button>
-        <Button variant="contained" onClick={handleCancel} disabled={isGranting}>Ask for each action</Button>
-        <Button
-          variant='contained'
-          color='primary'
-          onClick={handleGrant}
-          disabled={isGranting}
-          startIcon={isGranting ? <CircularProgress size={16} color='inherit' /> : undefined}
-          size='large'
-          aria-label={isPeerGroupedRequest ? 'Trust peer' : 'Allow grouped app permissions'}
-          data-testid="group-permission-allow"
-          data-proofrun="group-permission-allow"
-        >
-          {isGranting ? 'Saving…' : 'Save selected access…'}
-        </Button>
-      </DialogActions>
+      <PermissionDecisionActions
+        id="group-permission"
+        denyLabel={isPeerGroupedRequest ? 'Don’t trust' : 'Don’t allow'}
+        allowLabel="Ask each time"
+        allowId="group-permission-ask"
+        saveUnavailable={saveUnavailable}
+        saveId="group-permission-allow"
+        busy={isGranting}
+        onDeny={() => void finishWithoutSaving(true)}
+        onAllow={askEachTime}
+        onSave={handleGrant}
+      />
     </CustomDialog>
   )
 }

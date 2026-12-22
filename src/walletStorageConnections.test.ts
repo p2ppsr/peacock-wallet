@@ -25,6 +25,7 @@ class SyntheticProvider {
   failWrite = 0
   loseAcknowledgement = false
   failSetActive = false
+  chain: 'main' | 'test' = 'main'
   constructor (readonly key: string, readonly endpointUrl?: string, activeStorage = key) {
     this.user = { userId: 1, identityKey: 'wallet', activeStorage, created_at: new Date(0), updated_at: new Date(key === 'primary' ? 1 : 2) }
   }
@@ -32,7 +33,7 @@ class SyntheticProvider {
   isStorageProvider () { return false }
   isAvailable () { return true }
   setServices () {}
-  getSettings () { return { storageIdentityKey: this.key, storageName: this.key } }
+  getSettings () { return { chain: this.chain, storageIdentityKey: this.key, storageName: this.key } }
   async makeAvailable () {
     if (this.failAvailable) throw new Error('Timed out waiting for authenticated response.')
     return this.getSettings()
@@ -88,12 +89,19 @@ async function fixture () {
 }
 
 describe('backup setup failure isolation with real Toolbox manager', () => {
-  it('reproduces the reported old attach/setActive failure that blocks profile access', async () => {
+  it('rejects a different declared backup network before copying', async () => {
+    const { primary, backup, connections } = await fixture()
+    backup.chain = 'test'
+    await expect(connections.attach(backupTarget, backup.asProvider(), config, undefined, true)).rejects.toThrow(/matching declared network chains/)
+    expect(primary.writes + backup.writes).toBe(0)
+  })
+
+  it('documents why raw conflict merges remain unsafe despite cached primary access', async () => {
     const { primary, backup, manager } = await fixture()
     primary.failWrite = 2
     await manager.addWalletStorageProvider(backup.asProvider())
     await expect(manager.setActive('primary')).rejects.toThrow(/Timed out/)
-    await expect(manager.getAuth(true)).rejects.toThrow(/not accessing|conflicting/)
+    await expect(manager.getAuth(true)).resolves.toMatchObject({ isActive: true })
     expect(primary.user.activeStorage).toBe('backup')
   })
 

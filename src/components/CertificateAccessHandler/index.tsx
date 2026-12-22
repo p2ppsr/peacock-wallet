@@ -1,6 +1,7 @@
 import { useSingleAccessDecision } from '../../hooks/useSingleAccessDecision'
 import { useContext, useState, useEffect, useMemo } from 'react'
-import { DialogContent, DialogActions, Button, Typography, Stack, CircularProgress } from '@mui/material'
+import { DialogContent, Typography, Stack } from '@mui/material'
+import { PermissionDecisionActions } from '../PermissionDecisionActions'
 import CustomDialog from '../CustomDialog'
 import VerifiedUserIcon from '@mui/icons-material/VerifiedUser'
 import { WalletContext } from '../../WalletContext'
@@ -93,7 +94,7 @@ const CertificateAccessHandler = () => {
       onClose={handleDeny}
       icon={<VerifiedUserIcon fontSize="medium" />}
     >
-      <DialogContent sx={{ pt: 0 }}>
+      <DialogContent sx={{ flex: 'none', overflow: 'visible', pt: 0, px: { xs: 0, sm: 2 } }}>
         <Stack spacing={2}>
           <PermissionHeader
             appDomain={originator || 'Unknown app'}
@@ -144,16 +145,13 @@ const CertificateAccessHandler = () => {
         </Stack>
       </DialogContent>
 
-      <DialogActions sx={{ justifyContent: 'space-between' }}>
-        <Button onClick={handleDeny} variant="text" color="inherit" disabled={granting || denying}>
-          No, keep blocked
-        </Button>
-
-        <Button disabled={granting} variant="outlined" onClick={() => void grant(true)}>Save access…</Button>
-        <Button onClick={() => void grant(false)} variant="contained" color="primary" disabled={granting || denying}>
-          {granting ? <CircularProgress size={18} /> : 'Allow once'}
-        </Button>
-      </DialogActions>
+      <PermissionDecisionActions
+        id="certificate-permission"
+        onDeny={handleDeny}
+        onAllow={() => void grant(false)}
+        onSave={() => void grant(true)}
+        busy={granting || denying}
+      />
     </CustomDialog>
   )
 }
