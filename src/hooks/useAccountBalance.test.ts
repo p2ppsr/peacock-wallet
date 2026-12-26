@@ -1,3 +1,4 @@
+import { receiveAndRefreshBalance } from '../pages/Dashboard/Transfer/peerPayAcceptance'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { sdk as WalletToolboxSdk } from '@bsv/wallet-toolbox-client'
 
@@ -27,6 +28,26 @@ beforeEach(() => {
 })
 
 describe('dashboard account balance', () => {
+  it('refreshes the mounted dashboard after receipt without focus or reload', async () => {
+    vi.stubGlobal('window', new EventTarget())
+    const list = harness.context.managers!.wallet.listOutputs
+    list.mockResolvedValueOnce({ totalOutputs: 10 }).mockResolvedValueOnce({ totalOutputs: 5010 })
+    const balance = useAccountBalance()
+    const cleanup = harness.effects[1]()
+    try {
+      await balance.refresh()
+      expect(harness.setters[0]).toHaveBeenLastCalledWith(10)
+      await receiveAndRefreshBalance(async () => false)
+      expect(list).toHaveBeenCalledTimes(1)
+      await receiveAndRefreshBalance(async () => true)
+      await vi.waitFor(() => expect(harness.setters[0]).toHaveBeenLastCalledWith(5010))
+      expect(list).toHaveBeenCalledTimes(2)
+    } finally {
+      if (typeof cleanup === 'function') cleanup()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('uses one storage balance request when the response contains no outputs', async () => {
     await useAccountBalance().refresh()
     expect(harness.context.managers!.wallet.listOutputs).toHaveBeenCalledExactlyOnceWith(
@@ -69,13 +90,14 @@ describe('dashboard account balance', () => {
     const balance = useAccountBalance()
     const cleanup = harness.effects[1]()
     const pending = balance.refresh()
-    events.dispatchEvent(new Event('wallet-balance-updated'))
+    await receiveAndRefreshBalance(async () => true)
     events.dispatchEvent(new Event('wallet-balance-updated'))
     expect(harness.context.managers!.wallet.listOutputs).toHaveBeenCalledTimes(1)
     resolve({ totalOutputs: 7, outputs: [] })
     await pending
     await Promise.resolve()
     expect(harness.context.managers!.wallet.listOutputs).toHaveBeenCalledTimes(2)
+    expect(harness.setters[0]).not.toHaveBeenCalledWith(7)
     expect(harness.setters[0]).toHaveBeenLastCalledWith(1234)
     if (typeof cleanup === 'function') cleanup()
     vi.unstubAllGlobals()

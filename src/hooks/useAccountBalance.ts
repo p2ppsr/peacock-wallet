@@ -45,7 +45,7 @@ export function useAccountBalance(enabled: boolean = true) {
       // every output. In particular, an empty page cannot start an endless
       // listOutputs loop when a reported count is stale or inconsistent.
       const nextBalance = await loadAccountBalance(wallet, adminOriginator)
-      if (generation !== generationRef.current) return
+      if (generation !== generationRef.current || refreshAgainRef.current) return
       if (!startedDuring.open && startedDuring === requestState.current) setLastIdleBalance(nextBalance)
       setBalanceOwner(wallet)
       setBalance(nextBalance)
