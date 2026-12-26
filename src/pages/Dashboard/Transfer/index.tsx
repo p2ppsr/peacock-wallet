@@ -44,6 +44,7 @@ import type { WalletChain } from '../../../config'
 import { showSatoshiShopFundingModal, showSatoshiShopPendingTransactionsModal } from '../../Shop/shopModal'
 import {
   assertPeerPayAcceptanceSucceeded,
+  receiveAndRefreshBalance,
   PEER_PAY_ACCEPTANCE_ERROR_MESSAGE
 } from './peerPayAcceptance'
 import {
@@ -593,7 +594,7 @@ function PaymentList({ payments, onRefresh, peerPay, loading, identityClient, me
 
   const accept = async (p: IncomingPayment) => {
     if (!peerPay) return
-    const ok = await acceptWithRetry(p)
+    const ok = await receiveAndRefreshBalance(() => acceptWithRetry(p))
     if (!ok) toast.error(PEER_PAY_ACCEPTANCE_ERROR_MESSAGE)
     onRefresh()
   }
