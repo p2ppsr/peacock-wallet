@@ -1,99 +1,65 @@
-import { FC } from 'react';
-import { Typography, Button, Box, IconButton, Stack, Tooltip } from '@mui/material';
-import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded';
-import Action from './Action';
-import { WalletAction } from '@bsv/sdk';
-import AppLogo from './AppLogo';
-
-// Import the TransformedWalletAction interface
-interface TransformedWalletAction extends WalletAction {
-  amount: number;
-}
+import { FC } from 'react'
+import { Alert, Typography, Button, Box, IconButton, Stack, Tooltip } from '@mui/material'
+import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
+import type { WalletAction } from '@bsv/sdk'
+import Action from './Action'
+import AppLogo from './AppLogo'
 
 interface RecentActionsProps {
-  loading: boolean;
-  appActions: TransformedWalletAction[];
-  displayLimit: number;
-  setDisplayLimit: (limit: number) => void;
-  setRefresh: (refresh: boolean) => void;
-  onRefresh?: () => void;
-  allActionsShown?: boolean;
+  loading: boolean
+  error?: string
+  appActions: WalletAction[]
+  onLoadMore: () => void
+  onRefresh: () => void
+  allActionsShown?: boolean
 }
 
 const RecentActions: FC<RecentActionsProps> = ({
-  loading,
-  appActions,
-  displayLimit,
-  setDisplayLimit,
-  setRefresh,
-  onRefresh,
-  allActionsShown = false,
-}) => {
-  return (
-    <div style={{ paddingTop: '1em' }}>
-      <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={1}>
-        <Typography
-          variant="h3"
-          color="textPrimary"
-          gutterBottom
-          style={{ paddingBottom: '0.2em' }}
-        >
-          Recent Actions
-        </Typography>
-        {onRefresh && (
-          <Tooltip title={loading ? 'Refreshing activity…' : 'Refresh activity'}>
-            <span>
-              <IconButton
-                aria-label="Refresh recent actions"
-                onClick={onRefresh}
-                disabled={loading}
-                size="small"
-              >
-                <RefreshRoundedIcon fontSize="small" />
-              </IconButton>
-            </span>
-          </Tooltip>
-        )}
-      </Stack>
-    {appActions?.length ? (
-      appActions.map((action, idx) => {
-        const actionToDisplay = {
-          txid: action.txid,
-          description: action.description,
-          amount: String(action.amount),
-          inputs: action.inputs,
-          outputs: action.outputs,
-        }
-        const key = action.txid ?? `action-${idx}`
-        return <Action key={key} {...actionToDisplay} />
-      })
-    ) : (
-      !loading && (
-        <Typography color="textSecondary" align="center" style={{ paddingTop: '6em' }}>
-          You haven't made any actions yet.
-        </Typography>
-      )
+  loading, error, appActions, onLoadMore, onRefresh, allActionsShown,
+}) => (
+  <Box pt={2}>
+    <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={1} mb={1}>
+      <Typography variant="h3" sx={{ overflowWrap: 'anywhere' }}>Recent Actions</Typography>
+      <Tooltip title={loading ? 'Refreshing activity…' : 'Refresh activity'}>
+        <span>
+          <IconButton
+            aria-label="Refresh recent actions"
+            onClick={onRefresh}
+            disabled={loading}
+            sx={{ minWidth: 44, minHeight: 44 }}
+          >
+            <RefreshRoundedIcon />
+          </IconButton>
+        </span>
+      </Tooltip>
+    </Stack>
+    {error && <Alert severity="warning" sx={{ mb: 2 }}>{error}</Alert>}
+    {appActions.map((action, idx) => (
+      <Action
+        key={action.txid || `action-${idx}`}
+        txid={action.txid}
+        description={action.description}
+        amount={action.satoshis}
+        inputs={action.inputs}
+        outputs={action.outputs}
+        status={action.status}
+        isOutgoing={action.isOutgoing}
+      />
+    ))}
+    {!loading && !error && !appActions.length && (
+      <Typography color="text.secondary">No activity with this app yet.</Typography>
     )}
-      {loading && <Box p={3} display="flex" justifyContent="center" alignItems="center"><AppLogo rotate size={100} /></Box>}
-      {appActions && appActions.length !== 0 && (
-        <center style={{ paddingTop: '1em' }}>
-          {allActionsShown ? (
-            <></>
-          ) : (
-            <Button
-              onClick={() => {
-                // Note: Consider taking into account max number of transactions available
-                setDisplayLimit(displayLimit + 10);
-                setRefresh(true);
-              }}
-            >
-              View More Actions
-            </Button>
-          )}
-        </center>
-      )}
-    </div>
-  );
-};
+    {loading && (
+      <Box role="status" p={2} display="flex" alignItems="center" gap={1}>
+        <AppLogo rotate size={32} />Refreshing activity…
+      </Box>
+    )}
+    {!allActionsShown && appActions.length > 0 && (
+      <Box textAlign="center" pt={2}>
+        <Button disabled={loading} onClick={onLoadMore}>View More Actions</Button>
+      </Box>
+    )}
+  </Box>
+)
 
-export default RecentActions;
+export default RecentActions

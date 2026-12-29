@@ -10,7 +10,6 @@ import {
   Alert,
   Paper,
   Box,
-  Tooltip,
   useTheme,
 } from '@mui/material';
 import Grid from '@mui/material/Grid';
@@ -18,26 +17,54 @@ import { alpha } from '@mui/material/styles';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import FileCopyIcon from '@mui/icons-material/FileCopy';
 import CheckIcon from '@mui/icons-material/Check';
-import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
 import CallReceivedIcon from '@mui/icons-material/CallReceived';
 import CallMadeIcon from '@mui/icons-material/CallMade';
 import AmountDisplay from './AmountDisplay';
-import { WalletActionInput, WalletActionOutput } from '@bsv/sdk';
+import type { WalletAction, WalletActionInput, WalletActionOutput } from '@bsv/sdk';
 
 interface ActionProps {
   txid: string;
   description: string;
   amount: string | number;
-  inputs: WalletActionInput[];
-  outputs: WalletActionOutput[];
+  inputs?: WalletActionInput[];
+  outputs?: WalletActionOutput[];
+  status?: WalletAction['status'];
+  isOutgoing?: boolean;
   onClick?: () => void;
   isExpanded?: boolean;
+}
+
+// A transaction can be recorded before its incoming credit exists. Both
+// spent and spendable outputs count as received, never as a live balance.
+function activitySummary({ status, txid, isOutgoing, amount, outputs }: Pick<ActionProps, 'status' | 'txid' | 'isOutgoing' | 'amount' | 'outputs'>) {
+  const accepted = (status === 'unproven' || status === 'completed') && /^[a-f0-9]{64}$/i.test(txid)
+  if (accepted && isOutgoing) {
+    return { label: 'Submitted', detail: 'This record doesn’t show whether the recipient accepted. Check with them before paying again.' }
+  }
+  if (isOutgoing === false && Number(amount) > 0) {
+    const credits = outputs?.filter(output => output.basket === 'default') ?? []
+    if (accepted && new Set(credits.map(output => output.outputIndex)).size === credits.length &&
+      credits.every(output => Number.isSafeInteger(output.satoshis) && output.satoshis > 0 &&
+        Number.isSafeInteger(output.outputIndex) && output.outputIndex >= 0) &&
+      credits.reduce((total, output) => total + output.satoshis, 0) === Number(amount)) {
+      return { label: 'Credited', credited: true, detail: 'Your wallet received this amount. Check Available to spend for your current balance.' }
+    }
+    return { label: 'Check receipt', detail: 'Open Payments → Receive and refresh. Check the sender and amount before accepting. Don’t request another payment.' }
+  }
+  if (accepted && isOutgoing === false) return { label: 'Recorded' }
+  if (status === 'unsigned') return { label: 'Unsigned', detail: 'This record has no signature. Check your wallet before trying again.' }
+  return {
+    label: status === 'sending' ? 'Sending' : 'Check status',
+    detail: 'Refresh activity and check with the recipient before paying again.',
+  }
 }
 
 const Action: FC<ActionProps> = ({
   txid,
   description,
   amount,
+  status,
+  isOutgoing,
   inputs,
   outputs,
   onClick,
@@ -69,12 +96,9 @@ const Action: FC<ActionProps> = ({
         display: 'flex',
         alignItems: 'center',
         gap: theme.spacing(1.5),
+        flexWrap: 'wrap',
+        overflowWrap: 'anywhere',
         mb: 1.5
-      },
-      infoIcon: {
-        fontSize: '1rem',
-        cursor: 'help',
-        color: theme.palette.text.secondary
       },
       txidContainer: {
         backgroundColor: isDark
@@ -99,6 +123,12 @@ const Action: FC<ActionProps> = ({
   }, [theme]);
 
   const detailsId = useId();
+  const { label, detail, credited } = activitySummary({ txid, amount, status, isOutgoing, outputs })
+  const showPlus = isOutgoing === undefined || Boolean(credited)
+  // A caller's description isn't evidence of delivery or failure.
+  const direction = isOutgoing ? 'Outgoing payment' : isOutgoing === false ? 'Incoming payment' : 'Payment'
+  const title = !description?.trim() || /^(?:(?:payment|transaction) )?(?:sent|received|delivered|failed|successful|completed|pending)\b/i.test(description.trim())
+    ? direction : description
 
   const handleExpand = () => {
     if (isExpanded !== undefined) {
@@ -123,6 +153,7 @@ const Action: FC<ActionProps> = ({
   return (
     <Accordion expanded={expanded} onChange={handleExpand}>
       <AccordionSummary
+        sx={{ '& .MuiAccordionSummary-content': { minWidth: 0 }, overflowWrap: 'anywhere' }}
         style={{ boxShadow: '0 4px 8px rgba(0, 0, 0, 0.1)' }}
         expandIcon={<ExpandMoreIcon />}
         aria-controls={detailsId}
@@ -134,14 +165,15 @@ const Action: FC<ActionProps> = ({
               variant="h5"
               sx={{ color: 'text.primary', overflowWrap: 'anywhere' }}
             >
-              {description}
+              {title}
             </Typography>
+            <Typography variant="body2" color="text.secondary">{label}</Typography>
           </Grid>
           <Grid>
             <Grid container justifyContent="space-between">
               <Grid>
                 <Typography variant="h6" sx={{ color: 'text.primary', overflowWrap: 'anywhere' }}>
-                  <AmountDisplay readOnly showPlus>{amount}</AmountDisplay>
+                  <AmountDisplay readOnly showPlus={showPlus}>{amount}</AmountDisplay>
                 </Typography>
               </Grid>
             </Grid>
@@ -149,20 +181,18 @@ const Action: FC<ActionProps> = ({
         </Grid>
       </AccordionSummary>
       <AccordionDetails>
-        <Box sx={{ width: '100%' }}>
+        <Box sx={{ width: '100%', overflowWrap: 'anywhere' }}>
           <Paper elevation={0} sx={styles.detailCard}>
-            <Typography variant="subtitle1">Wallet change</Typography>
-            <Typography component="div" variant="h6"><AmountDisplay showPlus>{amount}</AmountDisplay></Typography>
+            {detail && <Typography variant="body2" sx={{ mb: 1 }}>{detail}</Typography>}
+            <Typography variant="subtitle1">Recorded amount</Typography>
+            <Typography component="div" variant="h6"><AmountDisplay showPlus={showPlus}>{amount}</AmountDisplay></Typography>
             <Typography variant="body2" color="text.secondary">Network fee unavailable from this wallet record.</Typography>
           </Paper>
 
           {/* Transaction ID Section */}
           <Paper elevation={0} sx={styles.detailCard}>
             <Box sx={styles.sectionTitle}>
-              <Typography variant="h6">Transaction ID</Typography>
-              <Tooltip title="Unique identifier for this transaction">
-                <InfoOutlinedIcon sx={styles.infoIcon} />
-              </Tooltip>
+              <Typography variant="subtitle1">Transaction ID</Typography>
             </Box>
             <Box sx={styles.txidContainer}>
               <Box component="code" sx={{ ...styles.txid, flex: 1, minWidth: 0 }}>

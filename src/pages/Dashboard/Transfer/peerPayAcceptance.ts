@@ -5,7 +5,7 @@ import type { Wallet } from '@bsv/wallet-toolbox-client'
 import { notifyWalletActivityCommitted, notifyWalletBalanceUpdated } from '../../../walletBalanceEvents'
 
 export const PEER_PAY_ACCEPTANCE_ERROR_MESSAGE =
-  'Receipt unconfirmed. Check your wallet activity before trying again. Do not ask for another payment.'
+  'Couldn’t confirm receipt. Check your wallet activity. Don’t ask for another payment.'
 
 export const assertPeerPayAcceptanceSucceeded = (result: unknown): void => {
   if (typeof result === 'string') throw new Error(result || 'PeerPay did not accept the payment')
@@ -64,26 +64,67 @@ export function paymentOutput(payment: IncomingPayment): string | undefined {
 export function mergeNotices(list: IncomingPayment[], arrivals: IncomingPayment[]) {
   const pending = new Map<string, IncomingPayment>()
   for (const payment of [...list, ...arrivals]) {
-    const key = JSON.stringify([payment.messageId, payment.sender, paymentOutput(payment)])
+    const { derivationPrefix, derivationSuffix } = payment.token.customInstructions ?? {}
+    const key = JSON.stringify([payment.messageId, payment.sender, paymentOutput(payment), derivationPrefix, derivationSuffix])
     pending.set(key, payment)
   }
   return [...pending.values()]
 }
 
 async function readCredit({ storage, isCurrent }: Inbox, payment: IncomingPayment, point: ReturnType<typeof paymentPoint>) {
+  const { derivationPrefix, derivationSuffix } = payment.token.customInstructions
+  if (!payment.sender || !derivationPrefix || !derivationSuffix) throw new Error('Missing payment details.')
   const rows = await storage.findOutputs({
     partial: point, txStatus: ['completed', 'unproven'], noScript: true, paged: { limit: 2 }
   })
   if (!isCurrent()) throw new Error('The receiving wallet changed.')
   if (!rows.length) return undefined
   const [credit] = rows
-  const { derivationPrefix, derivationSuffix } = payment.token.customInstructions
   if (rows.length !== 1 || credit.txid !== point.txid || credit.vout !== point.vout ||
       credit.satoshis !== payment.token.amount || credit.senderIdentityKey !== payment.sender ||
       credit.derivationPrefix !== derivationPrefix || credit.derivationSuffix !== derivationSuffix) {
     throw new Error('Check this payment in Activity.')
   }
   return credit
+}
+
+export type InboxReview = Record<'pending' | 'credited' | 'uncertain', IncomingPayment[]>
+
+// Check the active storage before rendering an Accept button, including
+// after restart and on live redelivery. Never import or clear notices here.
+export async function reviewIncomingPayments(
+  payments: IncomingPayment[],
+  inbox: Inbox & { storage: Pick<Wallet['storage'], 'findOutputs' | 'getAuth'> },
+): Promise<InboxReview> {
+  const result: InboxReview = { pending: [], credited: [], uncertain: [] }
+  if (!payments.length) return result
+  let ownerId: number
+  try {
+    ownerId = (await inbox.storage.getAuth(true)).userId
+    if (!ownerId || !inbox.isCurrent()) return { ...result, uncertain: payments }
+  } catch {
+    return { ...result, uncertain: payments }
+  }
+
+  // Match the inbox limit. Bound concurrency for remote storage and leave
+  // any excess notices visible as unchecked instead of offering acceptance.
+  const limit = Math.min(1000, payments.length)
+  for (let offset = 0; offset < limit; offset += 4) {
+    if (!inbox.isCurrent()) return { pending: [], credited: [], uncertain: payments }
+    const group = payments.slice(offset, Math.min(offset + 4, limit))
+    const states = await Promise.all(group.map(async (payment): Promise<keyof InboxReview> => {
+      try {
+        const credit = await readCredit(inbox, payment, paymentPoint(payment.token))
+        if (!credit) return 'pending'
+        return credit.userId === ownerId ? 'credited' : 'uncertain'
+      } catch {
+        return 'uncertain'
+      }
+    }))
+    states.forEach((state, index) => result[state].push(group[index]))
+  }
+  result.uncertain.push(...payments.slice(limit))
+  return inbox.isCurrent() ? result : { pending: [], credited: [], uncertain: payments }
 }
 
 const receiving = new Set<string>()

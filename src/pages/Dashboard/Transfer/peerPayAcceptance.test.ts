@@ -6,7 +6,7 @@ import { LockingScript, PrivateKey, Transaction, UnlockingScript, type WalletInt
 import type { sdk } from '@bsv/wallet-toolbox-client'
 import { WalletStorageIdb } from '../../../walletStorageIdb'
 import { WalletBackupStorageManager } from '../../../walletStorageConnections'
-import { assertPeerPayAcceptanceSucceeded, receiveOnlyWallet, receivePayment, mergeNotices, paymentOutput } from './peerPayAcceptance'
+import { assertPeerPayAcceptanceSucceeded, receiveOnlyWallet, receivePayment, mergeNotices, paymentOutput, reviewIncomingPayments } from './peerPayAcceptance'
 
 describe('PeerPay acceptance result', () => {
   it('accepts a confirmed payment result', () => {
@@ -109,17 +109,64 @@ describe('PeerPay redelivery after reopening', () => {
         ...owned, ...credit, transactionId, outputId: 0, change: true, providedBy: 'storage', purpose: 'change',
         type: 'P2PKH', outputDescription: 'PeerPay credit', lockingScript: [81]
       })
-      await expect(receivePayment(client, payment, { ...inbox, storage })).resolves.toBe('already-received')
+      const reopened = { ...inbox, storage }
+      const other = { ...payment, token: { ...payment.token, outputIndex: 0 } }
+      const repeated = { ...payment, messageId: 'delivery-two' }
+      const changed = { ...payment, token: { ...payment.token, customInstructions: {
+        ...payment.token.customInstructions, derivationSuffix: 'dHdv'
+      } } }
+      for (const notices of [mergeNotices([payment], [other, changed]), [repeated, other, changed]]) {
+        await expect(reviewIncomingPayments(notices, reopened)).resolves.toEqual({
+          pending: [other], credited: [notices[0]], uncertain: [changed],
+        })
+      }
+      await expect(receivePayment(client, payment, reopened)).resolves.toBe('already-received')
       expect(client.acceptPayment).not.toHaveBeenCalled()
       expect(client.findIncomingPaymentsByMessageId).not.toHaveBeenCalled()
       expect(client.acknowledgeMessage).not.toHaveBeenCalled()
-      const other = { ...payment, token: { ...payment.token, outputIndex: 0 } }
       await expect(receivePayment(client, other, { ...inbox, storage })).resolves.toBe('received')
       expect(client.acceptPayment).toHaveBeenCalledExactlyOnceWith(other)
     } finally {
       await local.destroy()
       await deleteDB(local.dbName)
     }
+  })
+
+  it('does not treat a missing owner, unreadable receipt or changed session as evidence either way', async () => {
+    const { payment, credit, inbox } = receiptFixture()
+    const { findOutputs } = inbox.storage
+    const getAuth = vi.fn().mockResolvedValue({ userId: 4 })
+    const review = () => reviewIncomingPayments([payment], { storage: { findOutputs, getAuth }, isCurrent: inbox.isCurrent })
+    getAuth.mockRejectedValueOnce(new Error('Offline'))
+    findOutputs.mockRejectedValueOnce(new Error('Read failed'))
+      .mockResolvedValueOnce([{ ...credit, userId: 5 }])
+      .mockResolvedValueOnce([credit, credit])
+      .mockResolvedValueOnce([{ ...credit, userId: 4, senderIdentityKey: 'other' }])
+    for (let i = 0; i < 5; i++) {
+      expect(await review()).toEqual({ pending: [], credited: [], uncertain: [payment] })
+    }
+    inbox.isCurrent = () => false
+    expect(await review()).toEqual({ pending: [], credited: [], uncertain: [payment] })
+    expect(findOutputs).toHaveBeenCalledTimes(4)
+  })
+
+  it('bounds remote reads and preserves unrelated payments when one credit read fails', async () => {
+    const { payment } = receiptFixture()
+    let active = 0
+    let max = 0
+    const storage = {
+      getAuth: vi.fn().mockResolvedValue({ userId: 4 }),
+      findOutputs: vi.fn(async (): Promise<[]> => {
+        max = Math.max(max, ++active)
+        await Promise.resolve()
+        active--
+        return []
+      }).mockRejectedValueOnce(new Error('Offline')),
+    }
+    const notices = Array.from({ length: 10 }, (_, i) => ({ ...payment, messageId: String(i) }))
+    const result = await reviewIncomingPayments(notices, { storage, isCurrent: () => true })
+    expect(result).toEqual({ pending: notices.slice(1), uncertain: [notices[0]], credited: [] })
+    expect(max).toBe(4)
   })
 
   it('leaves a replaced notice untouched even if the ID, sender and amount match', async () => {

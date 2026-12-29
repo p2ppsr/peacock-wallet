@@ -3,7 +3,7 @@ import { MessageBoxClient, type IncomingPayment, type PeerMessage } from '@bsv/m
 import { Beef, LockingScript, MerklePath, P2PKH, PrivateKey, Transaction, UnlockingScript, Utils, type LookupResolver, type WalletInterface } from '@bsv/sdk'
 import type { TableOutput } from '@bsv/wallet-toolbox-client'
 import { resolveWalletEnvironment } from '../../../config'
-import { receivePayment } from './peerPayAcceptance'
+import { receivePayment, reviewIncomingPayments } from './peerPayAcceptance'
 import { PaymentInbox } from './paymentInbox'
 
 const host = resolveWalletEnvironment('ttn').messageBoxHost
@@ -36,7 +36,7 @@ function fixture(first: PeerMessage) {
     const txid = transaction.id('hex')
     const vout = outputs[0].outputIndex
     events.push('credit')
-    credits.set(txid, { txid, vout, satoshis: transaction.outputs[vout].satoshis, ...outputs[0].paymentRemittance } as TableOutput)
+    credits.set(txid, { userId: 4, txid, vout, satoshis: transaction.outputs[vout].satoshis, ...outputs[0].paymentRemittance } as TableOutput)
     return { accepted: true }
   })
   const wallet = { getPublicKey: vi.fn(async () => ({ publicKey: owner.toString() })), internalizeAction }
@@ -53,7 +53,7 @@ function fixture(first: PeerMessage) {
     const selected = reviewed ?? (await client.listIncomingPayments(host))[0]
     return receivePayment(client, selected, { storage, isCurrent: () => true })
   }
-  return { inbox, credits, internalizeAction, events, ack, lite, create, accept }
+  return { inbox, credits, internalizeAction, events, ack, lite, create, accept, storage }
 }
 
 afterEach(() => vi.restoreAllMocks())
@@ -119,6 +119,12 @@ describe('Peacock payment inbox', () => {
     expect(f.events).toEqual(['credit'])
     // A fresh client has no prior in-memory acceptance or source bindings.
     const reopened = f.create()
+    const listed = await reopened.listIncomingPayments(host)
+    const storage = { ...f.storage, getAuth: vi.fn().mockResolvedValue({ userId: 4 }) }
+    const review = await reviewIncomingPayments(listed, { storage, isCurrent: () => true })
+    expect(review).toEqual({ pending: [], credited: listed, uncertain: [] })
+    expect(f.internalizeAction).toHaveBeenCalledOnce()
+    expect(f.ack).toHaveBeenCalledOnce()
     await expect(f.accept(reopened)).resolves.toBe('already-received')
     expect(f.internalizeAction).toHaveBeenCalledOnce()
     expect(f.credits.size).toBe(1)
