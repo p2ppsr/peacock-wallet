@@ -34,6 +34,7 @@
     "clean": "rm -rf node_modules dist src-tauri/target .vite .cache package-lock.json yarn.lock pnpm-lock.yaml && cd src-tauri && cargo clean || true"
   },
   "dependencies": {
+    "@bsv/amountinator": "2.1.12",
     "@bsv/message-box-client": "2.10.0",
     "@bsv/sdk": "4.4.0",
     "@bsv/wallet-toolbox-client": "3.0.2",
@@ -45,7 +46,6 @@
     "@tauri-apps/api": "^2.11.1",
     "@tauri-apps/plugin-dialog": "^2.7.2",
     "@tauri-apps/plugin-updater": "^2.10.1",
-    "amountinator": "^0.2.12",
     "date-fns": "^4.1.0",
     "fuse.js": "^7.1.0",
     "hash-wasm": "4.13.0",

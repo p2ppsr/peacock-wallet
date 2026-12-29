@@ -38,7 +38,7 @@ import type { IdentityClient, WalletInterface } from '@bsv/sdk'
 import { Wallet } from '@bsv/wallet-toolbox-client'
 import { WalletContext } from '../../../WalletContext'
 import { toast } from 'react-toastify'
-import { CurrencyConverter } from 'amountinator'
+import { CurrencyConverter } from '@bsv/amountinator'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { ExchangeRateContext } from '../../../components/AmountDisplay/ExchangeRateContextProvider'
 import AmountDisplay from '../../../components/AmountDisplay'
@@ -98,7 +98,7 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, amount
   const [sending, setSending] = useState(false)
   const [feeReview, setFeeReview] = useState<FeeReview | null>(null)
   const decideFeeReview = useRef<((allow: boolean) => void) | null>(null)
-  const currencyConverter = useMemo(() => new CurrencyConverter(), [])
+  const currencyConverter = useMemo(() => new CurrencyConverter(0), [])
   const [converterReady, setConverterReady] = useState(false)
   const [rateUnavailable, setRateUnavailable] = useState(false)
   const pendingRates = useRef<Promise<boolean> | null>(null)
@@ -136,7 +136,7 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, amount
     if (chain === 'ttn' || !wantsRate || converterReady) return undefined
     let active = true
     setRateUnavailable(false)
-    pendingRates.current ??= currencyConverter.initialize().then(() => true, () => false).finally(() => { pendingRates.current = null })
+    pendingRates.current ??= currencyConverter.fetchExchangeRates().then(() => true, () => false).finally(() => { pendingRates.current = null })
     void pendingRates.current.then(ready => {
       if (active) {
         setConverterReady(ready)
