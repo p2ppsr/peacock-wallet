@@ -67,11 +67,12 @@ class SyntheticProvider {
     if (fail) throw new Error('Timed out waiting for authenticated response.')
     return { inserts: chunk.outputBaskets?.length ?? 0, updates: 0, done: !chunk.outputBaskets?.length }
   }
-  async setActive (_auth: unknown, key: string) {
+  async compareAndSetActive (_auth: unknown, previous: string, key: string) {
+    if (this.user.activeStorage !== previous) return false
     if (this.failSetActive) throw new Error('Timed out waiting for authenticated response.')
     this.user.activeStorage = key
     this.user.updated_at = new Date(this.user.updated_at.getTime() + 1)
-    return 1
+    return true
   }
 }
 
@@ -96,13 +97,26 @@ describe('backup setup failure isolation with real Toolbox manager', () => {
     expect(primary.writes + backup.writes).toBe(0)
   })
 
-  it('documents why raw conflict merges remain unsafe despite cached primary access', async () => {
+  it('invalidates cached authorizations after an interrupted raw conflict merge', async () => {
     const { primary, backup, manager } = await fixture()
     primary.failWrite = 2
     await manager.addWalletStorageProvider(backup.asProvider())
     await expect(manager.setActive('primary')).rejects.toThrow(/Timed out/)
-    await expect(manager.getAuth(true)).resolves.toMatchObject({ isActive: true })
-    expect(primary.user.activeStorage).toBe('backup')
+    await expect(manager.getAuth(true)).rejects.toMatchObject({ code: 'WERR_NOT_ACTIVE' })
+    expect(primary.user.activeStorage).toBe('primary')
+  })
+
+  it('leaves a concurrently switched backup untouched and does not attach it', async () => {
+    const { primary, backup, connections, publish } = await fixture()
+    const update = backup.compareAndSetActive.bind(backup)
+    vi.spyOn(backup, 'compareAndSetActive').mockImplementationOnce(async (...args) => {
+      backup.user.activeStorage = 'other'
+      return update(...args)
+    })
+    await expect(connections.attach(backupTarget, backup.asProvider(), config, undefined, true)).rejects.toThrow(/location changed/)
+    expect(backup.user.activeStorage).toBe('other')
+    expect(primary.user.activeStorage).toBe('primary')
+    expect(publish).not.toHaveBeenCalled()
   })
 
   it('preserves cached and persisted primary access after a partial conflict merge and resumes saved pages', async () => {

@@ -216,7 +216,9 @@ export class WalletStorageConnections {
         await primary.syncFromReader(this.identityKey, provider, active)
         // Change only the destination, and only after its unique data has been merged.
         // A lost acknowledgement is recovered by re-reading its user/checkpoint on resume.
-        await provider.setActive(auth, primaryKey)
+        if (!(await provider.compareAndSetActive?.(auth, user.activeStorage, primaryKey))) {
+          throw new Error('The backup location changed. Reconnect both locations and check the saved copies.')
+        }
       }
       await primary.syncToWriter(auth, provider, active, undefined, message => {
         progress?.(message)

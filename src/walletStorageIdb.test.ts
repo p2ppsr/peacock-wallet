@@ -135,21 +135,35 @@ describe('PR42 device database compatibility', () => {
     expect(after.values).toEqual(before.values);
   });
 
-  it('reconnects the legacy PR42 version-7 schema without rewriting records or settings', async () => {
+  it('adds the required proof-height index to PR42 once, preserving all records and settings', async () => {
     const { name, document } = await existingPr42();
     const before = await rows(name);
     const fixed = provider(WalletStorageIdb, name);
-    expect(await fixed.migrate('Ignored replacement', 'b'.repeat(64))).toBe('7');
+    expect(await fixed.migrate('Ignored replacement', 'b'.repeat(64))).toBe('8');
     const settings = await fixed.makeAvailable();
     expect(settings.storageIdentityKey).toBe(storageKey);
     const users = await fixed.findUsers({
       partial: { identityKey: String(document.user.identityKey) },
     });
     expect(users).toHaveLength(1);
-    expect(await rows(name)).toEqual(before);
+    expect(await rows(name)).toEqual({ ...before, version: 8 });
+    const db = await fixed.verifyDB();
+    const height = db.transaction('proven_txs').store.index('height');
+    expect(height.keyPath).toBe('height');
+    expect(height.unique).toBe(false);
     await fixed.destroy();
     const reopened = provider(WalletStorageIdb, name);
-    expect(await reopened.migrate('Synthetic', storageKey)).toBe('7');
+    expect(await reopened.migrate('Synthetic', storageKey)).toBe('8');
+    expect(await rows(name)).toEqual({ ...before, version: 8 });
+  });
+
+  it('does not upgrade a legacy database from another network', async () => {
+    const { name } = await existingPr42();
+    const before = await rows(name);
+    const other = new WalletStorageIdb({ ...options, chain: 'main' });
+    other.dbName = name;
+    stores.push(other);
+    await expect(other.migrate('Synthetic', storageKey)).rejects.toThrow(WALLET_DATABASE_COMPATIBILITY_ERROR);
     expect(await rows(name)).toEqual(before);
   });
 

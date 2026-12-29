@@ -57,7 +57,7 @@ describe('backup RPC recovery at the authenticated transport boundary', () => {
     expect(error).toMatchObject({ target: { kind: 'remote', url: 'https://backup.example.com' }, method, timedOut: true })
   })
 
-  it.each(['processSyncChunk', 'commitSyncTransfer', 'setActive', 'findOrInsertUser', 'findOrInsertSyncStateAuth'])(
+  it.each(['processSyncChunk', 'commitSyncTransfer', 'setActive', 'compareAndSetActive', 'findOrInsertUser', 'findOrInsertSyncStateAuth'])(
     'never automatically replays %s after an uncertain write outcome', async method => {
       const provider = client()
       const fetch = provider.transport().mockRejectedValue(timeout())

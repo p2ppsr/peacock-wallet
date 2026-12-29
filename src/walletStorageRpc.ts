@@ -69,7 +69,7 @@ export class WalletBackupStorageClient extends StorageClient {
   protected override async rpcCall<T> (method: string, params: unknown[]): Promise<T> {
     const safeRead = method === 'makeAvailable' || method === 'getSyncCheckpoint'
     const transferRequest = method.endsWith('SyncTransfer') || method.endsWith('SyncTransferPart')
-    const backupRequest = transferRequest || safeRead || ['getSyncChunk', 'processSyncChunk', 'setActive',
+    const backupRequest = transferRequest || safeRead || ['getSyncChunk', 'processSyncChunk', 'setActive', 'compareAndSetActive',
       'findOrInsertUser', 'findOrInsertSyncStateAuth'].includes(method)
     for (let attempt = 0; ; attempt++) {
       if ((transferRequest && method !== 'releaseSyncTransfer') || safeRead || method === 'getSyncChunk' || method === 'processSyncChunk') this.checkCancelled?.()

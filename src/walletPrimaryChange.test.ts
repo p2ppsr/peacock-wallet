@@ -152,10 +152,10 @@ it.each(['before', 'after', 'page', 'final'])(
     const { local, remote, connections } = await fixture();
     let durable = config;
     if (phase === 'before')
-      vi.spyOn(local, 'setActive').mockRejectedValueOnce(new Error('Offline'));
+      vi.spyOn(local, 'compareAndSetActive').mockRejectedValueOnce(new Error('Offline'));
     if (phase === 'after') {
-      const set = local.setActive.bind(local);
-      vi.spyOn(local, 'setActive').mockImplementationOnce(async (...args) => {
+      const set = local.compareAndSetActive.bind(local);
+      vi.spyOn(local, 'compareAndSetActive').mockImplementationOnce(async (...args) => {
         await set(...args);
         throw new Error('Lost reply');
       });
@@ -259,7 +259,7 @@ it('leaves enrolled provider handoffs to the negotiated protocol', async () => {
 it('never announces the backup as the main location when retirement was ignored', async () => {
   const { local, connections } = await fixture();
   let durable = config;
-  vi.spyOn(local, 'setActive').mockResolvedValueOnce(0);
+  vi.spyOn(local, 'compareAndSetActive').mockResolvedValueOnce(false);
   await expect(
     connections.changePrimary(config, target, 'retire', (next) => (durable = next), report)
   ).rejects.toThrow();

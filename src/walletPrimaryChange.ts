@@ -129,7 +129,8 @@ async function finishLegacyCopy(
   if (observed.selected !== oldKey) throw new Error(mismatch);
   await requireLegacy(identity, store);
   const auth = { identityKey: identity, userId: store.userId };
-  await store.provider.setActive(auth, newKey);
+  if (!(await store.provider.compareAndSetActive?.(auth, oldKey, newKey)))
+    throw new Error(mismatch);
 }
 
 export async function changePrimary(
@@ -159,8 +160,7 @@ export async function changePrimary(
     return message;
   });
   report('Checking the saved wallet locations…');
-  await verify(identity, [stores[0]], newKey);
-  for (const store of stores.slice(1)) await finishLegacyCopy(identity, store, oldKey, newKey);
+  // Toolbox completes its own handoff. Conditional repair is for interrupted recovery only.
   await verify(identity, stores, newKey);
   const next = makePrimaryTarget(journal, target);
   return markWalletStorageSynced(clearPendingWalletStorageOperation(next), next.backups);

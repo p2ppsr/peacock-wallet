@@ -175,8 +175,8 @@ export async function runWalletBackupRecoveryQA(report = () => {}) {
     const failedTarget = { kind: 'remote', url: 'https://unavailable.example.com' };
     const failedBackup = await createProvider('unavailable', '4'.repeat(64), failedTarget);
     await seed(failedBackup, 'second-backup-only');
-    failedBackup.setActive = async () => {
-      throw timeout(failedTarget, 'setActive');
+    failedBackup.compareAndSetActive = async () => {
+      throw timeout(failedTarget, 'compareAndSetActive');
     };
     config.pendingOperation = {
       id: 'synthetic-cancel',
