@@ -34,9 +34,9 @@
     "clean": "rm -rf node_modules dist src-tauri/target .vite .cache package-lock.json yarn.lock pnpm-lock.yaml && cd src-tauri && cargo clean || true"
   },
   "dependencies": {
-    "@bsv/message-box-client": "2.8.0",
-    "@bsv/sdk": "4.2.2",
-    "@bsv/wallet-toolbox-client": "2.18.2",
+    "@bsv/message-box-client": "2.10.0",
+    "@bsv/sdk": "4.4.0",
+    "@bsv/wallet-toolbox-client": "3.0.2",
     "@emotion/react": "^11.14.0",
     "@emotion/styled": "^11.14.1",
     "@mui/icons-material": "^6.5.0",
@@ -83,7 +83,7 @@
   },
   "overrides": {
     "satoshi-shop-client": {
-      "@bsv/sdk": "4.2.2"
+      "@bsv/sdk": "4.4.0"
     },
     "engine.io-client@6.6.8": {
       "ws": "8.23.1"
