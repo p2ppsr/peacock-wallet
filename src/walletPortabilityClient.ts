@@ -7,7 +7,10 @@ export async function runPortabilityWorker<T>(
   report: (message: string) => void,
   signal?: AbortSignal
 ): Promise<T> {
-  if (signal?.aborted) throw new PortabilityError('cancelled');
+  if (signal?.aborted) {
+    if ('password' in request) request.password = '';
+    throw new PortabilityError('cancelled');
+  }
   return await new Promise<T>((resolve, reject) => {
     let worker: Worker;
     try {
@@ -19,16 +22,38 @@ export async function runPortabilityWorker<T>(
       reject(new PortabilityError('storage'));
       return;
     }
+    let pending: PortabilityRequest | undefined = { ...request };
+    if ('password' in request) request.password = '';
+    let ready = false;
     const cleanup = () => {
-      worker.terminate();
+      pending = undefined;
+      worker.onmessage = null;
+      worker.onerror = null;
       signal?.removeEventListener('abort', cancel);
+      worker.terminate();
     };
     const cancel = () => {
-      cleanup();
+      // WebKit can crash if terminate() interrupts a module import. Discard
+      // the request immediately and close the idle worker when it is ready.
+      pending = undefined;
+      if (ready) cleanup();
       reject(new PortabilityError('cancelled'));
     };
     signal?.addEventListener('abort', cancel, { once: true });
     worker.onmessage = ({ data }) => {
+      if (data.type === 'ready') {
+        if (ready) return;
+        ready = true;
+        if (!pending) return cleanup();
+        try {
+          worker.postMessage(pending);
+          pending = undefined;
+        } catch {
+          cleanup();
+          reject(new PortabilityError('storage'));
+        }
+        return;
+      }
       if (data.type === 'progress') {
         report(data.message);
         return;
@@ -43,14 +68,6 @@ export async function runPortabilityWorker<T>(
       cleanup();
       reject(new PortabilityError('storage'));
     };
-    try {
-      worker.postMessage(request);
-    } catch {
-      cleanup();
-      reject(new PortabilityError('storage'));
-    }
-    // The worker owns its structured clone. Do not retain the passphrase here.
-    if ('password' in request) request.password = '';
   });
 }
 

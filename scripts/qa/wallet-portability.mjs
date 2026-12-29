@@ -68,18 +68,20 @@ export async function runWalletPortabilityQA(report) {
         (await archiveDatasetDigest(document)),
       'worker decrypts Toolbox BRC-39 and verifies every restored record'
     );
-    const controller = new AbortController();
-    const cancelled = runPortabilityWorker(
-      { operation: 'export', source, format: 'brc39', password },
-      report,
-      controller.signal
-    );
-    setTimeout(() => controller.abort(), 50);
-    try {
-      await cancelled;
-      throw new Error('Cancellation did not reject');
-    } catch (error) {
-      check(error.code === 'cancelled', 'worker cancellation stops before saving any file');
+    for (const phase of ['startup', 'export']) {
+      const controller = new AbortController();
+      const cancelled = runPortabilityWorker(
+        { operation: 'export', source, format: 'brc39', password },
+        () => controller.abort(),
+        controller.signal
+      );
+      if (phase === 'startup') controller.abort();
+      try {
+        await cancelled;
+        throw new Error('Cancellation did not reject');
+      } catch (error) {
+        check(error.code === 'cancelled', `cancellation during ${phase} stops before saving any file`);
+      }
     }
     check(
       (await archiveDatasetDigest(await verifiedArchiveDocument(job))) ===
