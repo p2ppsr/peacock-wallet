@@ -14,6 +14,7 @@ export interface PendingWalletStorageOperation {
   kind: WalletStorageOperationKind
   target: WalletStorageTarget
   startedAt: string
+  providerKeys?: string[]
 }
 
 export interface NetworkWalletStorageConfig {
@@ -379,11 +380,9 @@ export function recoverPendingWalletStorageOperation (
   config: NetworkWalletStorageConfig
 ): NetworkWalletStorageConfig {
   const pending = config.pendingOperation
-  if (!pending) return config
-  const recovered = pending.kind === 'add-backup'
-    ? addBackupTarget(config, pending.target)
-    : config
-  return clearPendingWalletStorageOperation(recovered)
+  // A primary change requires provider readback, even if the original target is offline.
+  if (!pending || pending.kind === 'set-primary') return config
+  return clearPendingWalletStorageOperation(addBackupTarget(config, pending.target))
 }
 
 export function markWalletStorageSynced (

@@ -237,6 +237,33 @@ export async function runWalletBackupRecoveryQA(report = () => {}) {
     check(
       'local backup succeeds after cancellation and unchanged resync makes zero entity mutations'
     );
+    // Keep just the already verified local and main copies for this case.
+    const device = { kind: 'local' };
+    config = { ...config, backups: [device] };
+    const select = (target, id) =>
+      connections.changePrimary(config, target, id, (next) => (config = next), () => {});
+    await select(device, 'use-device');
+    await profiles.addProfile('Saved on this device');
+    const { user } = await primary.findOrInsertUser(identityKey);
+    await primary.updateUser(user.userId, { updated_at: new Date(Date.now() + 60000) });
+    await select(main, 'return-to-provider');
+    await primary.destroy();
+    primary = await createProvider('primary', '1'.repeat(64), main);
+    const reopened = new WalletBackupStorageManager(identityKey);
+    reopened.setServices(connections.manager.getServices());
+    await reopened.addWalletStorageProvider(primary);
+    assert((await reopened.getAuth(true)).isActive, 'Reopened provider rejected wallet access');
+    wallet.storage = reopened;
+    for (const provider of [local, primary]) {
+      const { user } = await provider.findOrInsertUser(identityKey);
+      assert(user.activeStorage === '1'.repeat(64), 'Provider selection differs after reopen');
+      const entries = await names(provider);
+      assert(entries.includes('synthetic-profile-publication-' + publications), 'Latest device activity missing');
+    }
+    await profiles.addProfile('After returning to provider');
+    assert(profiles.listProfiles().some((profile) => profile.name === 'After returning to provider'),
+      'Profile creation failed after storage switch');
+    check('local activity survives switching to a newer-clock provider, reopening and using the wallet');
     return { passed, tokenPublicationStubbed: true, databaseCount: databases.size };
   } finally {
     for (const provider of providers) await provider.destroy();

@@ -1,3 +1,4 @@
+import { permissionActionColors } from '../../../components/Theme'
 import BackupPreferences from '../../../components/WalletBackups/BackupPreferences'
 import WalletDataPortability from '../../../components/WalletBackups/WalletDataPortability'
 import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
@@ -102,6 +103,7 @@ export function BackupSettingsView({
   const busy = storageOperation.busy || submitting;
   const pending = storageConfig.pendingOperation;
   const locked = busy || Boolean(pending);
+  const checking = pending?.kind === 'set-primary' || (storageOperation.kind === 'set-primary' && storageOperation.busy);
   const backups = storageProviders.filter((provider) => provider.role === 'backup');
   const primary = storageProviders.find((provider) => provider.role === 'primary');
   const configured = [storageConfig.primary, ...storageConfig.backups];
@@ -195,11 +197,11 @@ export function BackupSettingsView({
       <Typography component="h1" variant="h3" sx={{ fontWeight: 700, mb: 1 }}>
         Backups
       </Typography>
-      <Typography color="text.secondary" sx={{ mb: 3 }}>
+      {!checking && <Typography color="text.secondary" sx={{ mb: 3 }}>
         {profileName}: manage copies of this profile’s wallet data. Other profiles have their own data and copies; select each profile separately to back it up.
-      </Typography>
-      {preferences}
-      {sharedBackupRules && <Alert severity="info" sx={{ mb: 2 }}>Backup locations follow device defaults above. Choose independent settings to change locations only for this profile. Its main wallet location remains profile-specific.</Alert>}
+      </Typography>}
+      {!checking && preferences}
+      {!checking && sharedBackupRules && <Alert severity="info" sx={{ mb: 2 }}>Backup locations follow device defaults above. Choose independent settings to change locations only for this profile. Its main wallet location remains profile-specific.</Alert>}
       {network === 'testnet' && (
         <Alert severity="info" sx={{ mb: 2 }}>
           These backups belong to your test wallet.
@@ -208,42 +210,58 @@ export function BackupSettingsView({
 
       <Paper variant="outlined" sx={{ p: { xs: 2, sm: 3 }, mb: 3, borderRadius: 3 }}>
         <Stack spacing={2}>
-          <Box>
-            <Typography component="h2" variant="h5" fontWeight={700}>
-              Your backup overview
-            </Typography>
-            <Typography sx={{ mt: 1 }}>{backupSummary(storageProviders, busy)}</Typography>
-          </Box>
-          <Typography variant="body2" color="text.secondary">
-            {automaticBackups ? 'Peacock checks this profile for changes every five minutes while it is open, and tries again when your connection returns.' : 'Automatic sync is off for this profile. Choose Sync now to update connected copies.'}
-          </Typography>
-          <BackupActivity operation={storageOperation} onStop={cancelStorageOperation} />
-          {actionError && !storageOperation.error && !storageOperation.cancelled && (
-            <Alert severity="warning">
-              The action could not finish. Check your connection and try again.
-            </Alert>
+          {checking ? (
+            busy ? (
+              <BackupActivity operation={storageOperation} onStop={cancelStorageOperation} />
+            ) : pending && (
+              <Alert severity="warning" sx={{ overflowWrap: 'anywhere' }}>
+                <Typography fontWeight={700}>Check your main wallet location</Typography>
+                <Typography variant="body2">
+                  The change to {backupLocationLabel(pending.target)} was interrupted.
+                  Reconnect your wallet locations and reopen Peacock. Keep your saved copies.
+                </Typography>
+                <Button variant="outlined" sx={{ mt: 1 }} onClick={() => window.location.reload()}>
+                  Reopen Peacock
+                </Button>
+              </Alert>
+            )
+          ) : (
+            <>
+              <Box>
+                <Typography component="h2" variant="h5" fontWeight={700}>
+                  Your backup overview
+                </Typography>
+                <Typography sx={{ mt: 1 }}>{backupSummary(storageProviders, busy)}</Typography>
+              </Box>
+              <Typography variant="body2" color="text.secondary">
+                {automaticBackups ? 'Peacock checks this profile for changes every five minutes while it is open, and tries again when your connection returns.' : 'Automatic sync is off for this profile. Choose Sync now to update connected copies.'}
+              </Typography>
+              <BackupActivity operation={storageOperation} onStop={cancelStorageOperation} />
+              {actionError && !storageOperation.error && !storageOperation.cancelled && (
+                <Alert severity="warning">
+                  The action could not finish. Check your connection and try again.
+                </Alert>
+              )}
+            </>
           )}
-          {pending && !busy && (
+          {pending?.kind === 'add-backup' && !busy && (
             <Alert severity="warning">
               <Typography fontWeight={700}>An interrupted setup needs to finish</Typography>
               <Typography variant="body2">
-                {pending.kind === 'add-backup'
-                  ? `Setup for ${backupLocationLabel(pending.target)} did not finish. Resume checks saved checkpoints; earlier stages may be checked again without discarding completed pages. You can also cancel setup and choose another backup.`
-                  : 'Close and reopen Peacock to safely recover the last saved wallet location before making more changes.'}
+                Setup for {backupLocationLabel(pending.target)} did not finish. Resume to check saved checkpoints,
+                or cancel setup to choose another backup.
               </Typography>
-              {pending.kind === 'add-backup' && (
-                <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap' }}>
+              <Stack direction="row" spacing={1} sx={{ flexWrap: 'wrap' }}>
                   <Button disabled={busy} onClick={() => void perform(() => addBackupStorage(pending.target))}>
                     Resume setup
                   </Button>
                   <Button disabled={busy} onClick={() => setCancelSetupOpen(true)}>
                     Cancel setup
                   </Button>
-                </Stack>
-              )}
+              </Stack>
             </Alert>
           )}
-          {storageConfig.backups.length > 0 && (
+          {!checking && storageConfig.backups.length > 0 && (
             <Box>
               <Button
                 variant="contained"
@@ -261,6 +279,7 @@ export function BackupSettingsView({
         </Stack>
       </Paper>
 
+      {!checking && <>
       <Typography component="h2" variant="h5" fontWeight={700} sx={{ mb: 2 }}>
         Your backup copies
       </Typography>
@@ -380,6 +399,7 @@ export function BackupSettingsView({
       </Paper>
       )}
 
+      </>}
       <Paper variant="outlined" sx={{ p: { xs: 2, sm: 3 }, mb: 3, borderRadius: 3 }}>
         <Typography component="h2" variant="h6" fontWeight={700}>
           Keep access to your wallet, too
@@ -397,7 +417,7 @@ export function BackupSettingsView({
         </Button>
       </Paper>
 
-      <Accordion
+      {!checking && <Accordion
         elevation={0}
         disableGutters
         sx={{
@@ -438,7 +458,7 @@ export function BackupSettingsView({
             </Typography>
           )}
         </AccordionDetails>
-      </Accordion>
+      </Accordion>}
 
       <Dialog open={cancelSetupOpen} onClose={() => !busy && setCancelSetupOpen(false)}
         aria-labelledby="cancel-backup-setup-title" aria-describedby="cancel-backup-setup-description"
@@ -464,7 +484,7 @@ export function BackupSettingsView({
         onClose={() => !busy && setSetup(null)}
         fullWidth
         maxWidth="sm"
-        sx={{ '& .MuiButton-root': actionStyle, '& .MuiFormControlLabel-root': { minHeight: 44 } }}
+        sx={{ ...permissionActionColors, '& .MuiButton-root': actionStyle, '& .MuiFormControlLabel-root': { minHeight: 44 } }}
         aria-labelledby="backup-setup-title"
         aria-describedby="backup-setup-description"
         slotProps={{
@@ -611,7 +631,7 @@ export function BackupSettingsView({
         onClose={() => !busy && closeManage()}
         fullWidth
         maxWidth="sm"
-        sx={{ '& .MuiButton-root': actionStyle, '& .MuiFormControlLabel-root': { minHeight: 44 } }}
+        sx={{ ...permissionActionColors, '& .MuiButton-root': actionStyle, '& .MuiFormControlLabel-root': { minHeight: 44 } }}
         aria-labelledby="backup-manage-title"
         aria-describedby="backup-manage-description"
         slotProps={{ transition: { onEntered: () => manageCancel.current?.focus() } }}
@@ -637,7 +657,7 @@ export function BackupSettingsView({
               {confirmation === 'disconnect'
                 ? 'This stops future backups to this location. The saved copy stays there; no wallet data is deleted. Peacock will try one final sync, then reconnect your wallet without this backup, even if that sync fails.'
                 : confirmation === 'primary'
-                  ? 'New wallet activity for this profile will be saved here first. Peacock will sync connected locations before switching and keep the previous main location as a backup. This profile will use independent backup settings; other profiles are unchanged.'
+                  ? 'Peacock will sync this profile, then save new activity here first. Your previous location stays connected as a backup. Other profiles won’t change.'
                   : 'Your saved data stays in place if you disconnect. To copy the latest changes, close this dialog and choose Sync now.'}
             </Typography>
             {confirmation === 'disconnect' && lastBackup && (
@@ -719,7 +739,7 @@ export function BackupSettingsView({
             )}
           </Stack>
         </DialogContent>
-        <DialogActions sx={{ p: 2, flexWrap: 'wrap', gap: 1 }}>
+        <DialogActions sx={{ p: 2, flexWrap: 'wrap', gap: 1, '& button': { width: { xs: '100%', sm: 'auto' } } }}>
           <Button ref={manageCancel} disabled={busy} onClick={closeManage}>
             {confirmation ? 'Keep current setup' : 'Done'}
           </Button>

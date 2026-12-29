@@ -5,13 +5,13 @@ import { useAccountBalance } from '../hooks/useAccountBalance'
 import { RefreshRounded, VisibilityOffRounded, VisibilityRounded } from '@mui/icons-material'
 
 const Profile = () => {
-  const { balance, loading, error, status, refresh } = useAccountBalance()
+  const { balance, loading, error, status, refresh, paused } = useAccountBalance()
   const [balanceVisible, setBalanceVisible] = useState(true)
   return (
     <Stack alignItems="stretch" spacing={0.5} sx={{ px: 1 }}>
       <Stack direction="row" alignItems="center" justifyContent="space-between">
         <Typography variant="overline" color="text.secondary" fontWeight={700} letterSpacing="0.08em">
-          Available to spend
+          {paused ? 'Last checked balance' : 'Available to spend'}
         </Typography>
         <Box>
           <Tooltip title={balanceVisible ? 'Hide balance' : 'Show balance'}>
@@ -24,7 +24,7 @@ const Profile = () => {
             </IconButton>
           </Tooltip>
           <Tooltip title="Refresh balance">
-            <IconButton size="small" aria-label="Refresh balance" onClick={() => void refresh()} disabled={loading}>
+            <IconButton size="small" aria-label="Refresh balance" onClick={() => void refresh()} disabled={loading || paused}>
               <RefreshRounded fontSize="small" />
             </IconButton>
           </Tooltip>

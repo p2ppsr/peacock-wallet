@@ -1,12 +1,14 @@
 import { WalletStorageManager, type StorageProvider, type sdk } from '@bsv/wallet-toolbox-client'
 import type { NetworkWalletStorageConfig, WalletStorageTarget } from './walletStorageConfig'
 import { walletStorageTargetId } from './walletStorageConfig'
-import { enforceConfiguredPrimary, findStoreForTarget } from './walletStorageRuntime'
+import { findStoreForTarget } from './walletStorageRuntime'
+import { changePrimary, recoverPrimary, reconnectLocations } from './walletPrimaryChange'
+import { requireActiveLocation } from './walletLocationError'
 
 /** One access queue survives manager replacement and drains requests using old sessions. */
 class WalletStorageAccess {
   private tail: Promise<void> = Promise.resolve()
-  private closed = false
+  private closed?: string
 
   async run<R> (operation: () => Promise<R>): Promise<R> {
     const previous = this.tail
@@ -14,13 +16,15 @@ class WalletStorageAccess {
     this.tail = new Promise<void>(resolve => { release = resolve })
     await previous
     try {
-      if (this.closed) throw new Error('Wallet data was restored. Restart the wallet before continuing.')
+      if (this.closed) throw new Error(this.closed)
       return await operation()
     } finally { release() }
   }
 
+  retire (): void { this.closed = reconnectLocations }
+
   async close (operation: () => Promise<void>): Promise<void> {
-    await this.run(async () => { this.closed = true; await operation() })
+    await this.run(async () => { this.closed = 'Wallet data was restored. Restart the wallet before continuing.'; await operation() })
   }
 }
 
@@ -39,6 +43,12 @@ export class WalletBackupStorageManager extends WalletStorageManager {
     const next = new WalletBackupStorageManager(this.walletIdentityKey, undefined, undefined, this.access)
     next.setServices(this.getServices())
     return next
+  }
+
+  // A primary change uses its own manager. In-flight requests drain here,
+  // and queued requests may never write through a stale location after cutover.
+  async switchSession<T> (change: (retire: () => void) => Promise<T>): Promise<T> {
+    return await this.access.run(() => change(() => this.access.retire()))
   }
 
   /** Drain old requests and fence every session before changing the on-disk binding. */
@@ -103,8 +113,7 @@ export class WalletStorageConnections {
     provider: sdk.WalletStorageProvider,
     config: NetworkWalletStorageConfig,
     progress?: (message: string) => void,
-    synchronize = false,
-    recoverPrimary = false
+    synchronize = false
   ): Promise<void> {
     const providers = new Map(this.providers)
     providers.set(walletStorageTargetId(target), provider)
@@ -114,14 +123,62 @@ export class WalletStorageConnections {
     const primaryId = walletStorageTargetId(config.primary)
     const required = new Map([...providers].filter(([id]) => id === primaryId || id === walletStorageTargetId(target)))
     const next = await this.prepare(synchronize ? required : providers)
-    // Only an explicit primary-change journal authorizes recovering a changed selection.
-    if (recoverPrimary) await enforceConfiguredPrimary(next, config, progress)
     const primary = findStoreForTarget(next.getStores(), config.primary)
     if (!next.isActiveEnabled || !primary?.isActive || !primary.isEnabled) {
       throw new Error('This backup has a conflicting main location. Sync again to reconcile it safely.')
     }
     // No partially attached provider or mutated conflict cache becomes live.
     this.commit(next, providers)
+  }
+
+  /** A new manager re-reads persisted authorizations and owns a new request queue. */
+  private async freshManager (providers: Map<string, sdk.WalletStorageProvider>): Promise<WalletBackupStorageManager> {
+    const next = new WalletBackupStorageManager(this.identityKey)
+    next.setServices(this.manager.getServices())
+    for (const provider of providers.values()) await next.addWalletStorageProvider(provider)
+    return next
+  }
+
+  async changePrimary (
+    config: NetworkWalletStorageConfig, target: WalletStorageTarget, id: string,
+    save: (value: NetworkWalletStorageConfig) => NetworkWalletStorageConfig,
+    report: (message: string) => void
+  ): Promise<NetworkWalletStorageConfig> {
+    return await this.manager.switchSession(async retire => {
+      const providers = new Map<string, sdk.WalletStorageProvider>()
+      for (const location of [config.primary, ...config.backups]) {
+        const key = walletStorageTargetId(location)
+        const provider = this.providers.get(key)
+        if (!provider || !findStoreForTarget(this.manager.getStores(), location)) throw new Error(reconnectLocations)
+        providers.set(key, provider)
+      }
+      const manager = await this.freshManager(providers)
+      const changed = await changePrimary({ config, identity: this.identityKey, providers, manager }, target, id, pending => {
+        const journal = save(pending)
+        retire()
+        return journal
+      }, report)
+      const verified = await this.freshManager(providers)
+      requireActiveLocation(verified.getStores(), verified.isActiveEnabled, changed)
+      const final = save(changed)
+      this.commit(verified, providers)
+      return final
+    })
+  }
+
+  /** Only during startup, before publishing any wallet or accepting writes. */
+  async recoverPrimary (
+    config: NetworkWalletStorageConfig, backups: Map<string, sdk.WalletStorageProvider>,
+    confirmLegacy: () => Promise<boolean>
+  ): Promise<NetworkWalletStorageConfig> {
+    const providers = new Map([...this.providers, ...backups])
+    const recovered = await recoverPrimary({
+      config, identity: this.identityKey, providers, manager: this.manager
+    }, confirmLegacy)
+    const verified = await this.freshManager(providers)
+    requireActiveLocation(verified.getStores(), verified.isActiveEnabled, recovered)
+    this.commit(verified, providers)
+    return recovered
   }
 
   private async primaryOnly (config: NetworkWalletStorageConfig): Promise<WalletBackupStorageManager> {
