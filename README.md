@@ -88,6 +88,11 @@ and choose **Review sending it back**. This opens a new payment to the original
 sender. Check the amount and fees before approving. Cancelling the new payment
 keeps the funds you received.
 
+If a notice reappears after a connection drops, **Accept** checks the built-in
+wallet for the original payment, even if you have spent it. An **already
+received** message means your balance did not change again. If receipt is
+unconfirmed, check Activity before retrying or asking the sender for help.
+
 Developers can seed the initial profile with `VITE_WALLET_ENVIRONMENT`; a user's saved
 selection takes precedence on later starts:
 

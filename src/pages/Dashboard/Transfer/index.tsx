@@ -46,7 +46,9 @@ import type { WalletChain } from '../../../config'
 import { showSatoshiShopFundingModal, showSatoshiShopPendingTransactionsModal } from '../../Shop/shopModal'
 import { parsePaymentAmount } from './paymentAmount'
 import {
+  receiveOnlyWallet,
   receivePayment,
+  sameNotice,
   PEER_PAY_ACCEPTANCE_ERROR_MESSAGE
 } from './peerPayAcceptance'
 import {
@@ -595,6 +597,7 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, amount
 type PaymentListProps = {
   payments: IncomingPayment[]
   onRefresh: () => void
+  onAccept: (payment: IncomingPayment) => ReturnType<typeof receivePayment>
   peerPay: PeerPayClient | null
   loading: boolean
   identityClient: IdentityClient | null
@@ -603,9 +606,9 @@ type PaymentListProps = {
   onSendBack: (payment: IncomingPayment) => void
 }
 
-function PaymentList({ payments, onRefresh, peerPay, loading, identityClient, chain, unavailable, onSendBack }: PaymentListProps) {
+function PaymentList({ payments, onRefresh, onAccept, peerPay, loading, identityClient, chain, unavailable, onSendBack }: PaymentListProps) {
   const [receiving, setReceiving] = useState<string>()
-  const [received, setReceived] = useState<IncomingPayment>()
+  const [received, setReceived] = useState<{ payment: IncomingPayment; previous: boolean }>()
   const [uncertain, setUncertain] = useState(false)
   const accepting = useRef(false)
   const [senderDetails, setSenderDetails] = useState<Record<string, ResolvedIdentity>>({})
@@ -651,8 +654,8 @@ function PaymentList({ payments, onRefresh, peerPay, loading, identityClient, ch
     setUncertain(false)
     setReceived(undefined)
     try {
-      await receivePayment(peerPay, payment)
-      setReceived(payment)
+      const result = await onAccept(payment)
+      setReceived({ payment, previous: result === 'already-received' })
     } catch {
       setUncertain(true)
     } finally {
@@ -665,7 +668,7 @@ function PaymentList({ payments, onRefresh, peerPay, loading, identityClient, ch
   const shortKey = (value: string) => value.length > 16 ? `${value.slice(0, 8)}…${value.slice(-6)}` : value
 
   const amountText = (payment: IncomingPayment) => `${payment.token.amount.toLocaleString()} ${chain === 'ttn' ? 'test sats' : 'sats'}`
-  const pending = payments.filter(p => p.messageId !== received?.messageId)
+  const pending = payments.filter(p => !received || !sameNotice(p, received.payment))
 
   return (
     <Paper elevation={2} sx={{ p: 2, width: '100%' }}>
@@ -681,11 +684,17 @@ function PaymentList({ payments, onRefresh, peerPay, loading, identityClient, ch
       {unavailable && <Alert severity="warning">Could not check incoming payments. Try Refresh.</Alert>}
       {uncertain && <Alert severity="warning">{PEER_PAY_ACCEPTANCE_ERROR_MESSAGE}</Alert>}
       {received && (
-        <Alert severity="success" sx={{ overflowWrap: 'anywhere' }}>
-          <Typography>Received {amountText(received)} from {shortKey(received.sender)}.</Typography>
-          <Button variant="outlined" sx={{ mt: 1, minHeight: 44 }} onClick={() => onSendBack(received)}>
-            Review sending it back
-          </Button>
+        <Alert severity={received.previous ? 'info' : 'success'} sx={{ overflowWrap: 'anywhere' }}>
+          {received.previous ? (
+            <Typography>You already received {amountText(received.payment)} from {shortKey(received.payment.sender)}. No money moved this time.</Typography>
+          ) : (
+            <>
+              <Typography>Received {amountText(received.payment)} from {shortKey(received.payment.sender)}.</Typography>
+              <Button variant="outlined" sx={{ mt: 1, minHeight: 44 }} onClick={() => onSendBack(received.payment)}>
+                Review sending it back
+              </Button>
+            </>
+          )}
         </Alert>
       )}
       {pending.length === 0 ? (
@@ -880,7 +889,7 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
   const peerPay = useMemo(() => {
     if (!walletClientForPeerPay) return null
     return new PeerPayClient({
-      walletClient: walletClientForPeerPay,
+      walletClient: receiveOnlyWallet(walletClientForPeerPay),
       messageBoxHost: environment.messageBoxHost,
       enableLogging: false,
       originator: adminOriginator
@@ -1044,6 +1053,15 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
             key={identityKey}
             payments={payments}
             onRefresh={fetchPayments}
+            onAccept={payment => {
+              if (!peerPay || currentClient.current !== peerPay) throw new Error('The receiving wallet changed.')
+              const wallet = walletClientForPeerPay
+              const storage = wallet instanceof Wallet ? wallet.storage : undefined
+              return receivePayment(peerPay, payment, storage && {
+                storage, host: environment.messageBoxHost,
+                isCurrent: () => currentClient.current === peerPay && wallet instanceof Wallet && wallet.storage === storage
+              })
+            }}
             peerPay={peerPay}
             chain={environment.chain}
             unavailable={unavailable}
