@@ -1,8 +1,7 @@
 import { P2PKH, PublicKey, Transaction, type WalletInterface } from '@bsv/sdk'
 import { allowedDeliveryHost, resolvePaymentRoute } from './paymentRoute'
-import { encodeNotice, readNotice } from './paymentNotice'
 import { normalizeBRC100ByteArray } from '@bsv/sdk/wallet/BRC100ByteEncoding'
-import { PeerPayClient, STANDARD_PAYMENT_MESSAGEBOX, type PaymentToken } from '@bsv/message-box-client'
+import { decodePeerPayBody, encodePeerPayBody, PeerPayClient, STANDARD_PAYMENT_MESSAGEBOX, type PaymentToken } from '@bsv/message-box-client'
 import { Wallet } from '@bsv/wallet-toolbox-client'
 import { resolveWalletEnvironment, savedPaymentStoragePrefix, type WalletChain } from '../../../config'
 import { notifyWalletBalanceUpdated } from '../../../walletBalanceEvents'
@@ -209,7 +208,7 @@ export async function deliverSavedPayment(active: ActivePaymentWallet, store: St
     if (current.state !== 'pending' || current.body == null || JSON.stringify(current) !== JSON.stringify(payment)) {
       throw new SavedPaymentError('Review the saved payment again before retrying.')
     }
-    try { await verifyToken(active, current, readNotice(current.body)) }
+    try { await verifyToken(active, current, decodePeerPayBody(current.body)) }
     catch { throw new SavedPaymentError('The saved payment could not be verified. Check its wallet record before retrying.') }
     await requireWallet(active)
     try {
@@ -259,7 +258,7 @@ export async function sendSavedPayment(
   try {
     const token = await (funding ?? client(active, payment, quoteState)).createPaymentToken({ recipient, amount })
     // Once funding responds, retain its exact token before another wallet call can fail.
-    pending = { ...payment, state: 'pending', body: encodeNotice(token) }
+    pending = { ...payment, state: 'pending', body: encodePeerPayBody(token) }
     save(store, pending)
   } catch {
     if (quoteState?.abortConfirmed && !quoteState.signingStarted && store.getItem(key(payment)) === JSON.stringify(payment)) {

@@ -1,6 +1,5 @@
 import { allowedDeliveryHost, BSV_DESKTOP_INBOX, parseReceivingLink, receivingLink, resolvePaymentRoute } from './paymentRoute'
 import { LockingScript, P2PKH, PrivateKey, Transaction, UnlockingScript, type WalletInterface } from '@bsv/sdk'
-import { WalletPeerPayClient } from './paymentNotice'
 import { MessageBoxClient, PeerPayClient } from '@bsv/message-box-client'
 import { Wallet } from '@bsv/wallet-toolbox-client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -233,7 +232,7 @@ describe('saved PeerPay transfers', () => {
 describe('payment notice compatibility', () => {
   it('accepts either shape over inbox, recheck and live paths and refuses conflicting instructions', async () => {
     const { active, token } = fixture()
-    const client = new WalletPeerPayClient({ walletClient: active.wallet, messageBoxHost: host, originator: active.originator })
+    const client = new PeerPayClient({ walletClient: active.wallet, messageBoxHost: host, originator: active.originator })
     const { customInstructions, ...rest } = token
     const top = { ...rest, ...customInstructions }
     const message = { messageId: id, sender: recipient, body: JSON.stringify(top), created_at: new Date().toISOString(), updated_at: new Date().toISOString() }
@@ -333,7 +332,7 @@ describe('recipient routing and ticket identity', () => {
 
   it('rejects a replaced notice on authenticated recheck before settlement', async () => {
     const { active, token, wallet } = fixture()
-    const client = new WalletPeerPayClient({ walletClient: active.wallet, messageBoxHost: host, originator: active.originator })
+    const client = new PeerPayClient({ walletClient: active.wallet, messageBoxHost: host, originator: active.originator })
     const row = { messageId: id, sender: recipient, body: JSON.stringify(token), created_at: new Date().toISOString(), updated_at: new Date().toISOString() }
     vi.spyOn(MessageBoxClient.prototype, 'listMessages').mockResolvedValue([row])
     const [selected] = await client.listIncomingPayments(host)

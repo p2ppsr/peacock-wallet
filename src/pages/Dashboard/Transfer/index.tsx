@@ -32,7 +32,6 @@ import CheckIcon from '@mui/icons-material/Check'
 import { QRCodeSVG } from 'qrcode.react'
 import { parseReceivingLink, receivingLink } from './paymentRoute'
 import { permissionActionColors } from '../../../components/Theme'
-import { WalletPeerPayClient } from './paymentNotice'
 import { PeerPayClient, IncomingPayment } from '@bsv/message-box-client'
 import type { IdentityClient, WalletInterface } from '@bsv/sdk'
 import { Wallet } from '@bsv/wallet-toolbox-client'
@@ -880,7 +879,7 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
 
   const peerPay = useMemo(() => {
     if (!walletClientForPeerPay) return null
-    return new WalletPeerPayClient({
+    return new PeerPayClient({
       walletClient: walletClientForPeerPay,
       messageBoxHost: environment.messageBoxHost,
       enableLogging: false,
