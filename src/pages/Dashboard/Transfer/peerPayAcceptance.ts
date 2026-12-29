@@ -35,11 +35,9 @@ export function sameNotice(a: IncomingPayment, b: IncomingPayment): boolean {
 
 type Inbox = {
   storage: Pick<Wallet['storage'], 'findOutputs'>
-  host: string
   isCurrent: () => boolean
 }
-type Acceptor = Pick<PeerPayClient, 'acceptPayment'> &
-  Partial<Pick<PeerPayClient, 'findIncomingPaymentsByMessageId' | 'acknowledgeMessage'>>
+type Acceptor = Pick<PeerPayClient, 'acceptPayment'>
 
 // Use the wallet's actual outpoint, including spent credits. Message IDs
 // differ across deliveries and one transaction can pay several recipients.
@@ -52,50 +50,68 @@ function paymentPoint({ transaction, outputIndex = 0, amount }: IncomingPayment[
   return { txid: tx.id('hex'), vout: outputIndex }
 }
 
+// A relay ID can be reused. Keep a second transfer visible and avoid
+// re-offering an already received output under a new ID or proof.
+export function paymentOutput(payment: IncomingPayment): string | undefined {
+  try {
+    const { txid, vout } = paymentPoint(payment.token)
+    return txid + '.' + vout
+  } catch {
+    return undefined
+  }
+}
+
+export function mergeNotices(list: IncomingPayment[], arrivals: IncomingPayment[]) {
+  const pending = new Map<string, IncomingPayment>()
+  for (const payment of [...list, ...arrivals]) {
+    const key = JSON.stringify([payment.messageId, payment.sender, paymentOutput(payment)])
+    pending.set(key, payment)
+  }
+  return [...pending.values()]
+}
+
+async function readCredit({ storage, isCurrent }: Inbox, payment: IncomingPayment, point: ReturnType<typeof paymentPoint>) {
+  const rows = await storage.findOutputs({
+    partial: point, txStatus: ['completed', 'unproven'], noScript: true, paged: { limit: 2 }
+  })
+  if (!isCurrent()) throw new Error('The receiving wallet changed.')
+  if (!rows.length) return undefined
+  const [credit] = rows
+  const { derivationPrefix, derivationSuffix } = payment.token.customInstructions
+  if (rows.length !== 1 || credit.txid !== point.txid || credit.vout !== point.vout ||
+      credit.satoshis !== payment.token.amount || credit.senderIdentityKey !== payment.sender ||
+      credit.derivationPrefix !== derivationPrefix || credit.derivationSuffix !== derivationSuffix) {
+    throw new Error('Check this payment in Activity.')
+  }
+  return credit
+}
+
 const receiving = new Set<string>()
 
-/** A lost response is ambiguous. Never substitute a newly listed item with
- * the same ID or start an outgoing transaction from the receive action. */
+/** Never substitute a new notice with the same ID or issue a second import. */
 export async function receivePayment(
   client: Acceptor, payment: IncomingPayment, inbox?: Inbox
 ): Promise<'received' | 'already-received'> {
-  let active: string | undefined
+  const point = inbox && paymentPoint(payment.token)
+  const key = point && point.txid + '.' + point.vout
+  if (key && receiving.has(key)) throw new Error('This payment is being checked.')
+  if (key) receiving.add(key)
   try {
-    if (inbox) {
-      const { storage, host, isCurrent } = inbox
-      const point = paymentPoint(payment.token)
-      const key = `${point.txid}.${point.vout}`
-      if (receiving.has(key)) throw new Error('This payment is being checked.')
-      receiving.add(key)
-      active = key
-      const rows = await storage.findOutputs({
-        partial: point, txStatus: ['completed', 'unproven'], noScript: true, paged: { limit: 2 }
-      })
-      if (!isCurrent()) throw new Error('The receiving wallet changed.')
-      if (rows.length) {
-        const [credit] = rows
-        const { derivationPrefix, derivationSuffix } = payment.token.customInstructions
-        if (rows.length !== 1 || credit.txid !== point.txid || credit.vout !== point.vout ||
-            credit.satoshis !== payment.token.amount || credit.senderIdentityKey !== payment.sender ||
-            credit.derivationPrefix !== derivationPrefix || credit.derivationSuffix !== derivationSuffix) {
-          throw new Error('Check this payment in Activity.')
-        }
-        // An acknowledgement may have been lost after the credit. Only
-        // remove the exact authenticated notice from its original host.
-        try {
-          const fresh = await client.findIncomingPaymentsByMessageId?.(payment.messageId, host)
-          if (fresh?.length === 1 && sameNotice(payment, fresh[0]) && isCurrent()) {
-            await client.acknowledgeMessage?.({ messageIds: [payment.messageId], host })
-          }
-        } catch { /* An offline inbox cannot undo an existing wallet credit. */ }
-        return 'already-received'
-      }
+    if (inbox && await readCredit(inbox, payment, point)) {
+      // An ID-only acknowledgement can delete a newer payment even after
+      // a fresh read. Keep the credit and leave its relay notice intact.
+      return 'already-received'
     }
-    assertPeerPayAcceptanceSucceeded(await client.acceptPayment(payment))
+    try {
+      assertPeerPayAcceptanceSucceeded(await client.acceptPayment(payment))
+    } catch (error) {
+      // A wallet may have committed before its response was lost.
+      if (!inbox || !await readCredit(inbox, payment, point)) throw error
+    }
     notifyWalletActivityCommitted()
     return 'received'
   } finally {
-    if (active) receiving.delete(active)
+    if (key) receiving.delete(key)
     notifyWalletBalanceUpdated()
   }
 }

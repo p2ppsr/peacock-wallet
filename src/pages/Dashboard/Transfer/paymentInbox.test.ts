@@ -51,7 +51,7 @@ function fixture(first: PeerMessage) {
   })
   const accept = async (client = create(), reviewed?: IncomingPayment) => {
     const selected = reviewed ?? (await client.listIncomingPayments(host))[0]
-    return receivePayment(client, selected, { storage, host, isCurrent: () => true })
+    return receivePayment(client, selected, { storage, isCurrent: () => true })
   }
   return { inbox, credits, internalizeAction, events, ack, lite, create, accept }
 }
@@ -96,7 +96,8 @@ describe('Peacock payment inbox', () => {
     expect(f.ack).toHaveBeenCalledExactlyOnceWith({ messageIds: ['reused'], host })
     f.inbox.push({ ...notice(one), messageId: 'redelivery' })
     await expect(f.accept()).resolves.toBe('already-received')
-    expect(f.events).toEqual(['credit', 'ack', 'ack'])
+    expect(f.events).toEqual(['credit', 'ack'])
+    expect(f.inbox).toHaveLength(1)
   })
 
   it('does not acknowledge a replacement arriving during the original wallet write', async () => {
@@ -110,7 +111,7 @@ describe('Peacock payment inbox', () => {
     expect(f.credits.size).toBe(2)
   })
 
-  it('reopens after a failed acknowledgement and clears the notice without another credit', async () => {
+  it('recovers a lost acknowledgement without repeating the credit or deleting by ID', async () => {
     const f = fixture(notice(one, one.toBEEF(false)))
     f.ack.mockRejectedValueOnce(new Error('Relay unavailable'))
     await expect(f.accept()).resolves.toBe('received')
@@ -121,9 +122,14 @@ describe('Peacock payment inbox', () => {
     await expect(f.accept(reopened)).resolves.toBe('already-received')
     expect(f.internalizeAction).toHaveBeenCalledOnce()
     expect(f.credits.size).toBe(1)
-    expect(f.ack).toHaveBeenCalledTimes(2)
-    expect(f.events).toEqual(['credit', 'ack'])
-    expect(await f.create().listIncomingPayments(host)).toEqual([])
+    expect(f.ack).toHaveBeenCalledOnce()
+    expect(f.events).toEqual(['credit'])
+    expect(await f.create().listIncomingPayments(host)).toHaveLength(1)
+    // The notification can change even after a successful indexed read.
+    f.inbox[0] = notice(two)
+    await expect(f.accept()).resolves.toBe('received')
+    expect([...f.credits.keys()]).toEqual([one.id('hex'), two.id('hex')])
+    expect(f.events).toEqual(['credit', 'credit', 'ack'])
   })
 
   it.each(['bytes', 'base64'])('preserves an incomplete %s notice until its missing parent is available', async format => {
@@ -154,7 +160,8 @@ describe('Peacock payment inbox', () => {
     expect(proven.toAtomicBEEF()).not.toEqual(one.toAtomicBEEF())
     f.inbox.push({ ...notice(proven), messageId: 'new-proof' })
     await expect(f.accept()).resolves.toBe('already-received')
-    expect(f.events).toEqual(['credit', 'ack', 'ack'])
+    expect(f.events).toEqual(['credit', 'ack'])
+    expect(f.inbox).toHaveLength(1)
   })
 
   it('preserves the authenticated relay binding for a legacy live notice', async () => {
@@ -183,6 +190,22 @@ describe('Peacock payment inbox', () => {
     f.lite.mockResolvedValueOnce(change === 'ambiguous' ? [replacement, { ...replacement, body: 'invalid' }] : [replacement])
     await expect(f.accept(client, structuredClone(selected))).rejects.toThrow()
     expect(f.events).toEqual([])
+  })
+
+  it('reconciles a lost response against the original credit and keeps a later payment with the same ID', async () => {
+    const f = fixture(notice(one))
+    const credit = f.internalizeAction.getMockImplementation()!
+    f.internalizeAction.mockImplementationOnce(async request => {
+      await credit(request)
+      f.inbox[0] = notice(two)
+      throw new Error('Response lost after credit')
+    })
+    await expect(f.accept()).resolves.toBe('received')
+    expect(f.events).toEqual(['credit'])
+    expect(f.ack).not.toHaveBeenCalled()
+    await expect(f.accept()).resolves.toBe('received')
+    expect([...f.credits.keys()]).toEqual([one.id('hex'), two.id('hex')])
+    expect(f.events).toEqual(['credit', 'credit', 'ack'])
   })
 
   it('keeps the notice when the wallet does not establish receipt', async () => {

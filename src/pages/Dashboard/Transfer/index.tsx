@@ -49,7 +49,8 @@ import { parsePaymentAmount } from './paymentAmount'
 import {
   receiveOnlyWallet,
   receivePayment,
-  sameNotice,
+  paymentOutput,
+  mergeNotices,
   PEER_PAY_ACCEPTANCE_ERROR_MESSAGE
 } from './peerPayAcceptance'
 import {
@@ -597,7 +598,7 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, amount
 
 type PaymentListProps = {
   payments: IncomingPayment[]
-  onRefresh: () => void
+  onRefresh: () => Promise<void>
   onAccept: (payment: IncomingPayment) => ReturnType<typeof receivePayment>
   peerPay: PeerPayClient | null
   loading: boolean
@@ -608,9 +609,10 @@ type PaymentListProps = {
 }
 
 function PaymentList({ payments, onRefresh, onAccept, peerPay, loading, identityClient, chain, unavailable, onSendBack }: PaymentListProps) {
-  const [receiving, setReceiving] = useState<string>()
+  const [receiving, setReceiving] = useState<IncomingPayment>()
+  const [confirmed, setConfirmed] = useState<Set<string>>(() => new Set())
   const [received, setReceived] = useState<{ payment: IncomingPayment; previous: boolean }>()
-  const [uncertain, setUncertain] = useState(false)
+  const [uncertain, setUncertain] = useState<IncomingPayment>()
   const accepting = useRef(false)
   const [senderDetails, setSenderDetails] = useState<Record<string, ResolvedIdentity>>({})
 
@@ -648,69 +650,73 @@ function PaymentList({ payments, onRefresh, onAccept, peerPay, loading, identity
     return () => { cancelled = true }
   }, [payments, identityClient, senderDetails])
 
-  const accept = async (payment: IncomingPayment) => {
-    if (!peerPay || accepting.current) return
+  const accept = async (payment: IncomingPayment, output: string) => {
+    if (!peerPay || accepting.current || loading || unavailable || confirmed.has(output)) return
     accepting.current = true
-    setReceiving(payment.messageId)
-    setUncertain(false)
+    setReceiving(payment)
+    setUncertain(undefined)
     setReceived(undefined)
     try {
       const result = await onAccept(payment)
+      setConfirmed(previous => new Set(previous).add(output))
       setReceived({ payment, previous: result === 'already-received' })
     } catch {
-      setUncertain(true)
+      setUncertain(payment)
     } finally {
+      await onRefresh()
       accepting.current = false
       setReceiving(undefined)
-      onRefresh()
     }
   }
 
   const shortKey = (value: string) => value.length > 16 ? `${value.slice(0, 8)}…${value.slice(-6)}` : value
 
   const amountText = (payment: IncomingPayment) => `${payment.token.amount.toLocaleString()} ${chain === 'ttn' ? 'test sats' : 'sats'}`
-  const pending = payments.filter(p => !received || !sameNotice(p, received.payment))
+  const rows = useMemo(() => payments.map(payment => ({ payment, output: paymentOutput(payment) })), [payments])
+  const unreadable = rows.some(row => !row.output)
+  const pending = rows.filter(row => row.output && !confirmed.has(row.output))
 
   return (
-    <Paper elevation={2} sx={{ p: 2, width: '100%' }}>
-      <Box display="flex" justifyContent="space-between" alignItems="center" mb={1}>
-        <Typography variant="h6">Incoming payments</Typography>
-        <Button onClick={onRefresh} disabled={loading}>
+    <Paper elevation={2} sx={{ p: 2, width: '100%', overflowWrap: 'anywhere' }}>
+      <Box display="flex" justifyContent="space-between" alignItems="center" flexWrap="wrap" mb={1}>
+        <Typography component="h2" variant="h6">Incoming payments</Typography>
+        <Button sx={{ minHeight: 44 }} onClick={onRefresh} disabled={loading || !!receiving}>
           Refresh
         </Button>
       </Box>
 
-      {loading && <LinearProgress sx={{ mb: 1 }} />}
+      {loading && <LinearProgress aria-label="Updating incoming payments" sx={{ mb: 1 }} />}
 
       {unavailable && <Alert severity="warning">Could not check incoming payments. Try Refresh.</Alert>}
-      {uncertain && <Alert severity="warning">{PEER_PAY_ACCEPTANCE_ERROR_MESSAGE}</Alert>}
+      {unreadable && !unavailable && <Alert severity="warning">Some payments couldn’t be verified. Refresh to check again.</Alert>}
+      {uncertain && <Alert severity="warning">{amountText(uncertain)} from {shortKey(uncertain.sender)}. {PEER_PAY_ACCEPTANCE_ERROR_MESSAGE}</Alert>}
       {received && (
-        <Alert severity={received.previous ? 'info' : 'success'} sx={{ overflowWrap: 'anywhere' }}>
+        <Alert role="status" severity={received.previous ? 'info' : 'success'} sx={{ overflowWrap: 'anywhere' }}>
           {received.previous ? (
             <Typography>You already received {amountText(received.payment)} from {shortKey(received.payment.sender)}. No money moved this time.</Typography>
           ) : (
             <>
               <Typography>Received {amountText(received.payment)} from {shortKey(received.payment.sender)}.</Typography>
-              <Button variant="outlined" sx={{ mt: 1, minHeight: 44 }} onClick={() => onSendBack(received.payment)}>
-                Review sending it back
+              <Button variant="outlined" sx={{ mt: 1, minHeight: 44, px: 1, maxWidth: '100%' }} onClick={() => onSendBack(received.payment)}>
+                Review return
               </Button>
             </>
           )}
         </Alert>
       )}
       {pending.length === 0 ? (
-        !uncertain && !unavailable && !received && !loading && <Alert severity="info" sx={{ mt: 1, borderRadius: 2 }}>No incoming payments yet.</Alert>
+        !uncertain && !unavailable && !unreadable && !received && !loading && <Alert severity="info" sx={{ mt: 1, borderRadius: 2 }}>No incoming payments yet.</Alert>
       ) : (
         <Stack spacing={1.5} mt={1}>
-          {pending.map((p) => {
+          {pending.map(({ payment: p, output }) => {
             const id = String(p.messageId)
-            const isAccepting = receiving === id
+            const isAccepting = receiving === p
             const disableActions = !peerPay || Boolean(receiving) || loading || unavailable
             const sender = senderDetails[p.sender] ?? { identityKey: p.sender }
 
             return (
               <Box
-                key={id}
+                key={JSON.stringify([id, p.sender, output])}
                 sx={{
                   border: '1px solid',
                   borderColor: 'divider',
@@ -726,7 +732,7 @@ function PaymentList({ payments, onRefresh, onAccept, peerPay, loading, identity
                       <Avatar src={sender.avatarURL} sx={{ width: 36, height: 36 }}>
                         {(sender.name ?? sender.identityKey).slice(0, 1).toUpperCase()}
                       </Avatar>
-                      <Box>
+                      <Box sx={{ minWidth: 0 }}>
                         <Typography variant="body1" fontWeight={600}>{sender.name ?? 'Unverified sender'}</Typography>
                         <Tooltip title={sender.identityKey}>
                           <Typography variant="body2" color="text.secondary">
@@ -740,19 +746,19 @@ function PaymentList({ payments, onRefresh, onAccept, peerPay, loading, identity
                   <Grid item xs={12} md={3}>
                     <Typography variant="subtitle2" color="text.secondary">Amount</Typography>
                     <Typography variant="h6">{amountText(p)}</Typography>
-                    <Typography variant="caption" color="text.secondary">Message {shortKey(id)}</Typography>
                   </Grid>
 
                   <Grid item xs={12} md={3}>
                     <Stack sx={permissionActionColors} direction="row" spacing={1} justifyContent={{ xs: 'flex-start', md: 'flex-end' }}>
                       <Button
-                        sx={{ minHeight: 44 }}
+                        sx={{ minHeight: 44, px: 1.5, maxWidth: '100%' }}
+                        aria-label={(isAccepting ? 'Receiving ' : 'Accept ') + amountText(p) + ' from ' + shortKey(p.sender)}
                         variant="contained"
                         startIcon={
-                          isAccepting ? <CircularProgress size={16} sx={{ color: 'black' }} /> : null
+                          isAccepting ? <CircularProgress size={16} color="inherit" /> : null
                         }
                         disabled={disableActions}
-                        onClick={() => accept(p)}
+                        onClick={() => output && accept(p, output)}
                       >
                         {isAccepting ? 'Receiving…' : 'Accept'}
                       </Button>
@@ -874,12 +880,13 @@ function BuyPanel({ wallet, satoshisPerUSD }: BuyPanelProps) {
 }
 
 export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
-  const { managers, adminOriginator, clients, environment } = useContext(WalletContext)
+  const { managers, adminOriginator, clients, environment, activeProfile } = useContext(WalletContext)
   const location = useLocation()
   const navigate = useNavigate()
   const rates = useContext(ExchangeRateContext)
 
   const identityClient = clients.identityClient
+  const profile = activeProfile?.identityKey
 
   const walletClientForPeerPay = useMemo<WalletInterface | null>(() => {
     const pm = managers?.permissionsManager as any
@@ -889,13 +896,14 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
 
   const peerPay = useMemo(() => {
     if (!walletClientForPeerPay) return null
+    if (profile && walletClientForPeerPay instanceof Wallet && walletClientForPeerPay.identityKey !== profile) return null
     return new PaymentInbox({
       walletClient: receiveOnlyWallet(walletClientForPeerPay),
       chain: environment.chain,
       enableLogging: false,
       originator: adminOriginator
     })
-  }, [walletClientForPeerPay, adminOriginator, environment.chain])
+  }, [walletClientForPeerPay, adminOriginator, environment.chain, profile])
 
   const [payments, setPayments] = useState<IncomingPayment[]>([])
   const [loading, setLoading] = useState(false)
@@ -905,8 +913,8 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
     msg: '',
     severity: 'info',
   })
-  const identityScope = useMemo(() => ({ wallet: walletClientForPeerPay, chain: environment.chain, originator: adminOriginator }),
-    [walletClientForPeerPay, environment.chain, adminOriginator])
+  const identityScope = useMemo(() => ({ wallet: walletClientForPeerPay, chain: environment.chain, originator: adminOriginator, profile }),
+    [walletClientForPeerPay, environment.chain, adminOriginator, profile])
   const [identity, setIdentity] = useState<{ scope: typeof identityScope; key: string } | null>(null)
   const identityKey = identity?.scope === identityScope ? identity.key : ''
   const [copied, setCopied] = useState('')
@@ -926,21 +934,20 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
   }, [activeTab])
 
   const refreshGeneration = useRef(0)
-  const duringRefresh = useRef<Map<string, IncomingPayment>>()
+  const duringRefresh = useRef<IncomingPayment[]>()
   const currentClient = useRef(peerPay)
   const fetchPayments = useCallback(async () => {
     if (!peerPay || currentClient.current !== peerPay) return
     const generation = ++refreshGeneration.current
-    const arrivals = new Map<string, IncomingPayment>()
+    const arrivals: IncomingPayment[] = []
     duringRefresh.current = arrivals
     setLoading(true)
+    setSnack(s => ({ ...s, open: false }))
     try {
       const list = await peerPay.listIncomingPayments(environment.messageBoxHost)
       if (generation === refreshGeneration.current) {
         setUnavailable(false)
-        // Keep the exact SDK objects. A live notice can supersede the same
-        // relay ID while this older listing is still in flight.
-        setPayments([...list.filter(row => !arrivals.has(row.messageId)), ...arrivals.values()])
+        setPayments(mergeNotices(list, arrivals))
       }
     } catch {
       if (generation === refreshGeneration.current) setUnavailable(true)
@@ -955,7 +962,7 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
   useLayoutEffect(() => {
     currentClient.current = peerPay
     setPayments([])
-    setUnavailable(false)
+    setUnavailable(!peerPay)
     setLoading(false)
     void fetchPayments()
     return () => { currentClient.current = null; refreshGeneration.current++ }
@@ -972,8 +979,8 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
           overrideHost: environment.messageBoxHost,
           onPayment: (payment) => {
             if (!mounted || currentClient.current !== peerPay) return
-            duringRefresh.current?.set(payment.messageId, payment)
-            setPayments(prev => [...prev.filter(existing => existing.messageId !== payment.messageId), payment])
+            duringRefresh.current?.push(payment)
+            setPayments(prev => mergeNotices(prev, [payment]))
             setSnack({ open: true, msg: 'New incoming payment', severity: 'success' })
           },
         })
@@ -1017,7 +1024,7 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
   return (
     <Container maxWidth="md">
       <Box sx={{ minHeight: '100vh', py: 5 }}>
-        <Typography variant="h4" sx={{ mb: 0.5 }}>
+        <Typography component="h1" variant="h4" sx={{ mb: 0.5 }}>
           Payments
         </Typography>
         <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>
@@ -1027,6 +1034,7 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
         <Paper elevation={2} sx={{ mb: 3 }}>
           <Tabs
             aria-label="Payment actions"
+            sx={{ '& .MuiTab-root': { minWidth: 'min-content', flexBasis: 'auto', px: 0.5, textTransform: 'none' } }}
             value={activeTab}
             onChange={(_, value) => {
               const nextTab = value as 'send' | 'receive' | 'buy'
@@ -1063,21 +1071,25 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
 
         {activeTab === 'receive' && (
           <PaymentList
-            key={identityKey}
+            key={JSON.stringify([environment.chain, profile, identityKey])}
             payments={payments}
             onRefresh={fetchPayments}
             onAccept={payment => {
               if (!peerPay || currentClient.current !== peerPay) throw new Error('The receiving wallet changed.')
               const wallet = walletClientForPeerPay
-              const storage = wallet instanceof Wallet ? wallet.storage : undefined
-              return receivePayment(peerPay, payment, storage && {
-                storage, host: environment.messageBoxHost,
-                isCurrent: () => currentClient.current === peerPay && wallet instanceof Wallet && wallet.storage === storage
+              if (!(wallet instanceof Wallet) || !identityKey || (profile && profile !== identityKey)) {
+                throw new Error('Check the active wallet before receiving.')
+              }
+              const storage = wallet.storage
+              return receivePayment(peerPay, payment, {
+                storage,
+                isCurrent: () => currentClient.current === peerPay && wallet.storage === storage &&
+                  wallet.identityKey === identityKey && wallet.chain === environment.chain
               })
             }}
             peerPay={peerPay}
             chain={environment.chain}
-            unavailable={unavailable}
+            unavailable={unavailable || !peerPay || !identityKey || Boolean(profile && profile !== identityKey)}
             onSendBack={(payment) => {
               if (!peerPay || currentClient.current !== peerPay) return
               setReturnDraft({ client: peerPay, sender: payment.sender, amount: payment.token.amount })
@@ -1094,7 +1106,7 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
           onClose={() => setSnack((s) => ({ ...s, open: false }))}
           anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
         >
-          <Alert severity={snack.severity} onClose={() => setSnack((s) => ({ ...s, open: false }))} variant="filled" sx={{ width: '100%' }}>
+          <Alert severity={snack.severity} onClose={() => setSnack((s) => ({ ...s, open: false }))} variant="filled" sx={{ width: '100%', '& .MuiIconButton-root': { minWidth: 44, minHeight: 44 } }}>
             {snack.msg}
           </Alert>
         </Snackbar>
