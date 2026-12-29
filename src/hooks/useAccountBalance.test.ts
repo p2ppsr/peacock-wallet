@@ -1,3 +1,5 @@
+import type { IncomingPayment } from '@bsv/message-box-client'
+import { receivePayment } from '../pages/Dashboard/Transfer/peerPayAcceptance'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { sdk as WalletToolboxSdk } from '@bsv/wallet-toolbox-client'
 
@@ -26,6 +28,8 @@ beforeEach(() => {
   harness.setters = []
 })
 
+const payment = { messageId: 'receipt', token: { amount: 5000 } } as IncomingPayment
+
 describe('dashboard account balance', () => {
   it('pauses observations during a switch and after interruption without replacing the balance with zero', async () => {
     harness.context.storageOperation = { busy: true, kind: 'set-primary' }
@@ -39,6 +43,46 @@ describe('dashboard account balance', () => {
     await interrupted.refresh()
     expect(harness.context.managers!.wallet.listOutputs).not.toHaveBeenCalled()
     expect(harness.setters[0]).not.toHaveBeenCalled()
+  })
+
+  it('refreshes the mounted dashboard after receipt without focus or reload', async () => {
+    vi.stubGlobal('window', new EventTarget())
+    const list = harness.context.managers!.wallet.listOutputs
+    list.mockResolvedValueOnce({ totalOutputs: 10 }).mockResolvedValueOnce({ totalOutputs: 5010 })
+    const balance = useAccountBalance()
+    const cleanup = harness.effects[1]()
+    try {
+      await balance.refresh()
+      expect(harness.setters[0]).toHaveBeenLastCalledWith(10)
+      await receivePayment({ acceptPayment: vi.fn().mockResolvedValue({ paymentResult: { accepted: true } }) }, payment)
+      await vi.waitFor(() => expect(harness.setters[0]).toHaveBeenLastCalledWith(5010))
+      expect(list).toHaveBeenCalledTimes(2)
+    } finally {
+      if (typeof cleanup === 'function') cleanup()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('checks storage after a lost reply without assuming credit or notifying backups', async () => {
+    const events = new EventTarget()
+    vi.stubGlobal('window', events)
+    const activity = vi.fn()
+    events.addEventListener('wallet-activity-committed', activity)
+    const list = harness.context.managers!.wallet.listOutputs
+    list.mockResolvedValueOnce({ totalOutputs: 10 })
+    useAccountBalance()
+    const cleanup = harness.effects[1]()
+    try {
+      const client = { acceptPayment: vi.fn().mockRejectedValue(new Error('Lost reply')) }
+      await expect(receivePayment(client, payment)).rejects.toThrow('Lost reply')
+      await vi.waitFor(() => expect(harness.setters[0]).toHaveBeenLastCalledWith(10))
+      expect(client.acceptPayment).toHaveBeenCalledExactlyOnceWith(payment)
+      expect(activity).not.toHaveBeenCalled()
+      expect(list).toHaveBeenCalledTimes(1)
+    } finally {
+      if (typeof cleanup === 'function') cleanup()
+      vi.unstubAllGlobals()
+    }
   })
 
   it('uses one storage balance request when the response contains no outputs', async () => {
@@ -83,13 +127,14 @@ describe('dashboard account balance', () => {
     const balance = useAccountBalance()
     const cleanup = harness.effects[1]()
     const pending = balance.refresh()
-    events.dispatchEvent(new Event('wallet-balance-updated'))
+    await receivePayment({ acceptPayment: vi.fn().mockResolvedValue({ paymentResult: { accepted: true } }) }, payment)
     events.dispatchEvent(new Event('wallet-balance-updated'))
     expect(harness.context.managers!.wallet.listOutputs).toHaveBeenCalledTimes(1)
     resolve({ totalOutputs: 7, outputs: [] })
     await pending
     await Promise.resolve()
     expect(harness.context.managers!.wallet.listOutputs).toHaveBeenCalledTimes(2)
+    expect(harness.setters[0]).not.toHaveBeenCalledWith(7)
     expect(harness.setters[0]).toHaveBeenLastCalledWith(1234)
     if (typeof cleanup === 'function') cleanup()
     vi.unstubAllGlobals()
