@@ -37,7 +37,7 @@
     "@bsv/amountinator": "2.1.12",
     "@bsv/message-box-client": "2.10.0",
     "@bsv/sdk": "4.4.0",
-    "@bsv/wallet-toolbox-client": "3.0.2",
+    "@bsv/wallet-toolbox-client": "3.1.0",
     "@emotion/react": "^11.14.0",
     "@emotion/styled": "^11.14.1",
     "@mui/icons-material": "^6.5.0",
