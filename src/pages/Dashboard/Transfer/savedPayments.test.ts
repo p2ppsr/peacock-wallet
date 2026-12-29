@@ -337,6 +337,21 @@ describe('recipient routing and ticket identity', () => {
   const advert = (host: string) => ({ host } as Awaited<ReturnType<PeerPayClient['queryAdvertisements']>>[number])
   const desktopLink = `peerpay:${recipient}?url=${encodeURIComponent(BSV_DESKTOP_INBOX)}&network=main&sats=${amount}`
 
+  it('pins TTN delivery and retry to the staging relay and TTN resolver without a directory lookup', async () => {
+    const { active, store, funding } = fixture()
+    const directory = vi.spyOn(MessageBoxClient.prototype, 'queryAdvertisements').mockResolvedValue([])
+    const send = vi.spyOn(PeerPayClient.prototype, 'sendMessage').mockRejectedValue(new Error('Offline'))
+    await expect(sendSavedPayment(active, store, recipient, amount, id, funding)).rejects.toThrow('still unconfirmed')
+    const [pending] = listSavedPayments(store, active.sender, 'ttn')
+    await expect(deliverSavedPayment(active, store, pending)).rejects.toThrow('still unconfirmed')
+    expect(funding.createPaymentToken).toHaveBeenCalledOnce()
+    expect(directory).not.toHaveBeenCalled()
+    expect(send.mock.calls.map(([, destination]) => destination)).toEqual([host, host])
+    for (const client of send.mock.contexts) {
+      expect(client).toMatchObject({ host, networkPreset: 'teratestnet', lookupResolver: { networkPreset: 'teratestnet' } })
+    }
+  })
+
   it('routes and journals a signed destination before funding, then retries the same notice on the same host', async () => {
     const { active, wallet, relay, funding, store, token } = fixture()
     const sender = { ...active, chain: 'main' as const, host: main }

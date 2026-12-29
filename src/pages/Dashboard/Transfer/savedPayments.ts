@@ -209,7 +209,8 @@ function client(active: ActivePaymentWallet, funding?: SavedPayment, quoteState?
       return typeof value === 'function' ? value.bind(target) : value
     }
   })
-  return new PeerPayClient({ walletClient, messageBoxHost: active.host, originator: active.originator })
+  const { messageBoxHost, networkPreset } = resolveWalletEnvironment(active.chain)
+  return new PeerPayClient({ walletClient, messageBoxHost, networkPreset, originator: active.originator })
 }
 
 export async function deliverSavedPayment(active: ActivePaymentWallet, store: Store, payment: SavedPayment, relay?: Delivery): Promise<void> {

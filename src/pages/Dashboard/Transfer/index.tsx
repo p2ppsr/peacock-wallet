@@ -32,7 +32,8 @@ import CheckIcon from '@mui/icons-material/Check'
 import { QRCodeSVG } from 'qrcode.react'
 import { parseReceivingLink, receivingLink } from './paymentRoute'
 import { permissionActionColors } from '../../../components/Theme'
-import { PeerPayClient, IncomingPayment } from '@bsv/message-box-client'
+import type { PeerPayClient, IncomingPayment } from '@bsv/message-box-client'
+import { PaymentInbox } from './paymentInbox'
 import type { IdentityClient, WalletInterface } from '@bsv/sdk'
 import { Wallet } from '@bsv/wallet-toolbox-client'
 import { WalletContext } from '../../../WalletContext'
@@ -888,13 +889,13 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
 
   const peerPay = useMemo(() => {
     if (!walletClientForPeerPay) return null
-    return new PeerPayClient({
+    return new PaymentInbox({
       walletClient: receiveOnlyWallet(walletClientForPeerPay),
-      messageBoxHost: environment.messageBoxHost,
+      chain: environment.chain,
       enableLogging: false,
       originator: adminOriginator
     })
-  }, [walletClientForPeerPay, adminOriginator, environment.messageBoxHost])
+  }, [walletClientForPeerPay, adminOriginator, environment.chain])
 
   const [payments, setPayments] = useState<IncomingPayment[]>([])
   const [loading, setLoading] = useState(false)
@@ -925,18 +926,29 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
   }, [activeTab])
 
   const refreshGeneration = useRef(0)
+  const duringRefresh = useRef<Map<string, IncomingPayment>>()
   const currentClient = useRef(peerPay)
   const fetchPayments = useCallback(async () => {
     if (!peerPay || currentClient.current !== peerPay) return
     const generation = ++refreshGeneration.current
+    const arrivals = new Map<string, IncomingPayment>()
+    duringRefresh.current = arrivals
     setLoading(true)
     try {
       const list = await peerPay.listIncomingPayments(environment.messageBoxHost)
-      if (generation === refreshGeneration.current) { setUnavailable(false); setPayments(list) }
+      if (generation === refreshGeneration.current) {
+        setUnavailable(false)
+        // Keep the exact SDK objects. A live notice can supersede the same
+        // relay ID while this older listing is still in flight.
+        setPayments([...list.filter(row => !arrivals.has(row.messageId)), ...arrivals.values()])
+      }
     } catch {
       if (generation === refreshGeneration.current) setUnavailable(true)
     } finally {
-      if (generation === refreshGeneration.current) setLoading(false)
+      if (generation === refreshGeneration.current) {
+        duringRefresh.current = undefined
+        setLoading(false)
+      }
     }
   }, [peerPay, environment.messageBoxHost])
 
@@ -959,8 +971,9 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
         await peerPay.listenForLivePayments({
           overrideHost: environment.messageBoxHost,
           onPayment: (payment) => {
-            if (!mounted) return
-            setPayments((prev) => prev.some(existing => existing.messageId === payment.messageId) ? prev : [...prev, payment])
+            if (!mounted || currentClient.current !== peerPay) return
+            duringRefresh.current?.set(payment.messageId, payment)
+            setPayments(prev => [...prev.filter(existing => existing.messageId !== payment.messageId), payment])
             setSnack({ open: true, msg: 'New incoming payment', severity: 'success' })
           },
         })
