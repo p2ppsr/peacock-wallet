@@ -8,7 +8,6 @@ import AppLogo from './AppLogo';
 // Import the TransformedWalletAction interface
 interface TransformedWalletAction extends WalletAction {
   amount: number;
-  fees?: number;
 }
 
 interface RecentActionsProps {
@@ -64,7 +63,6 @@ const RecentActions: FC<RecentActionsProps> = ({
           amount: String(action.amount),
           inputs: action.inputs,
           outputs: action.outputs,
-          fees: action.fees != null ? String(action.fees) : undefined,
         }
         const key = action.txid ?? `action-${idx}`
         return <Action key={key} {...actionToDisplay} />
