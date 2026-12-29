@@ -1,7 +1,11 @@
+import 'fake-indexeddb/auto'
+import { deleteDB } from 'idb'
+import { WalletStorageIdb } from '../../../walletStorageIdb'
+import { WalletBackupStorageManager } from '../../../walletStorageConnections'
 import { allowedDeliveryHost, BSV_DESKTOP_INBOX, parseReceivingLink, receivingLink, resolvePaymentRoute } from './paymentRoute'
-import { LockingScript, P2PKH, PrivateKey, Transaction, UnlockingScript, type WalletInterface } from '@bsv/sdk'
+import { KeyDeriver, LockingScript, P2PKH, PrivateKey, Transaction, UnlockingScript, type WalletInterface } from '@bsv/sdk'
 import { MessageBoxClient, PeerPayClient } from '@bsv/message-box-client'
-import { Wallet } from '@bsv/wallet-toolbox-client'
+import { sdk, Wallet } from '@bsv/wallet-toolbox-client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { isSavedPaymentStorageKey, prepareWalletEnvironmentSwitch, resolveWalletEnvironment } from '../../../config'
 import { checkSavedPayment, deliverSavedPayment, listSavedPayments, SavedPaymentNotSent, sendSavedPayment, type ActivePaymentWallet } from './savedPayments'
@@ -68,6 +72,60 @@ function quoteFixture(commissionPurpose = 'service-charge') {
 }
 
 describe('saved PeerPay transfers', () => {
+  it('reports a shortage from an empty Toolbox wallet without blocking the next manual review', async () => {
+    const { store, active, relay } = fixture()
+    const local = new WalletStorageIdb({ chain: 'test', feeModel: { model: 'sat/kb', value: 1 }, commissionSatoshis: 0 })
+    local.dbName = crypto.randomUUID()
+    try {
+      await local.migrate('Fixture', '1'.repeat(64))
+      const storage = new WalletBackupStorageManager(active.sender)
+      const wallet = new Wallet({
+        chain: 'test', keyDeriver: new KeyDeriver(PrivateKey.fromHex('01')), storage,
+        services: { getHeight: async () => 10 } as sdk.WalletServices
+      })
+      await storage.addWalletStorageProvider(local)
+      const reviewExactCost = vi.fn()
+      const sign = vi.spyOn(wallet, 'signAction')
+      const send = () => sendSavedPayment({ ...active, wallet, reviewExactCost }, store, recipient, amount, id, undefined, relay)
+      await expect(send()).rejects.toThrow(/Nothing was sent.*test sats.*review/i)
+      expect(listSavedPayments(store, active.sender, active.chain)).toEqual([])
+      expect(reviewExactCost).not.toHaveBeenCalled()
+      expect(sign).not.toHaveBeenCalled()
+      expect(relay.sendMessage).not.toHaveBeenCalled()
+    } finally {
+      await local.destroy()
+      await deleteDB(local.dbName)
+    }
+  })
+
+  it('allows a fresh review after the built-in wallet rejects an unfunded proposal before signing', async () => {
+    const { run, review, wallet, relay, active, store } = quoteFixture()
+    wallet.createAction.mockRejectedValueOnce(new sdk.WERR_INSUFFICIENT_FUNDS(36, 11))
+    await expect(run()).rejects.toThrow(/Nothing was sent.*11 test sats.*review/i)
+    expect(review).not.toHaveBeenCalled()
+    expect(wallet.signAction).not.toHaveBeenCalled()
+    expect(relay.sendMessage).not.toHaveBeenCalled()
+    expect(listSavedPayments(store, active.sender, active.chain)).toEqual([])
+    await run()
+    expect(review).toHaveBeenCalledOnce()
+    expect(wallet.signAction).toHaveBeenCalledOnce()
+    expect(relay.sendMessage).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['createAction', new Error('Insufficient funds')],
+    ['createAction', Object.assign(new sdk.WERR_INSUFFICIENT_FUNDS(36, 11), { reference: 'cGVhY29jaw==' })],
+    ['signAction', new sdk.WERR_INSUFFICIENT_FUNDS(36, 11)]
+  ] as const)('keeps an ambiguous %s refusal reserved and never tries again automatically', async (method, error) => {
+    const { run, wallet, relay, active, store } = quoteFixture()
+    wallet[method].mockRejectedValueOnce(error)
+    await expect(run()).rejects.toThrow(/couldn’t confirm/)
+    await expect(run()).rejects.toThrow(/already saved/)
+    expect(listSavedPayments(store, active.sender, active.chain)[0].state).toBe('creating')
+    expect(wallet.createAction).toHaveBeenCalledOnce()
+    expect(relay.sendMessage).not.toHaveBeenCalled()
+  })
+
   it.each(['service-charge', 'storage-commission'])('reviews %s before signing the labelled action and delivers one token', async purpose => {
     const { run, review, wallet, relay, reference } = quoteFixture(purpose)
     let approve: (value: boolean) => void

@@ -2,7 +2,7 @@ import { P2PKH, PublicKey, Transaction, type WalletInterface } from '@bsv/sdk'
 import { allowedDeliveryHost, resolvePaymentRoute } from './paymentRoute'
 import { normalizeBRC100ByteArray } from '@bsv/sdk/wallet/BRC100ByteEncoding'
 import { decodePeerPayBody, encodePeerPayBody, PeerPayClient, STANDARD_PAYMENT_MESSAGEBOX, type PaymentToken } from '@bsv/message-box-client'
-import { Wallet } from '@bsv/wallet-toolbox-client'
+import { sdk, Wallet } from '@bsv/wallet-toolbox-client'
 import { resolveWalletEnvironment, savedPaymentStoragePrefix, type WalletChain } from '../../../config'
 import { notifyWalletBalanceUpdated } from '../../../walletBalanceEvents'
 
@@ -28,7 +28,13 @@ export class SavedPaymentNotSent extends SavedPaymentError {
   }
 }
 
-type QuoteState = { review: NonNullable<ActivePaymentWallet['reviewExactCost']>; cancelled: boolean; abortConfirmed: boolean; signingStarted: boolean }
+type QuoteState = {
+  review: NonNullable<ActivePaymentWallet['reviewExactCost']>
+  cancelled: boolean
+  abortConfirmed: boolean
+  signingStarted: boolean
+  shortfall?: number
+}
 
 export type SavedPayment = {
   version: 1
@@ -147,7 +153,19 @@ function client(active: ActivePaymentWallet, funding?: SavedPayment, quoteState?
           if (created || (quoteState && (args.options?.signAndProcess !== false ||
               args.outputs?.length !== 1 || args.outputs[0].satoshis !== funding.amount))) throw new SavedPaymentError(unknown)
           created = true
-          const result = await target.createAction({ ...args, labels: [...(args.labels ?? []), label(funding)] }, originator)
+          let result: Awaited<ReturnType<WalletInterface['createAction']>>
+          try {
+            result = await target.createAction({ ...args, labels: [...(args.labels ?? []), label(funding)] }, originator)
+          } catch (error) {
+            // Only a definitive refusal of this unsigned proposal can release
+            // the saved intent. Never infer refusal from text or a later error.
+            if (quoteState && error instanceof sdk.WERR_INSUFFICIENT_FUNDS &&
+                Number.isSafeInteger(error.moreSatoshisNeeded) && error.moreSatoshisNeeded > 0 &&
+                !['reference', 'txid', 'tx', 'signableTransaction'].some(field => field in error)) {
+              quoteState.shortfall = error.moreSatoshisNeeded
+            }
+            throw error
+          }
           reference = result.signableTransaction?.reference
           if (quoteState && result.signableTransaction) {
             try { unsigned = Transaction.fromAtomicBEEF(result.signableTransaction.tx) } catch { /* validated by the SDK */ }
@@ -254,16 +272,20 @@ export async function sendSavedPayment(
   try { save(store, payment) }
   catch { throw new SavedPaymentError('This device couldn’t save the payment. The wallet did not start a transaction.') }
   let pending: SavedPayment
-  const quoteState = active.reviewExactCost ? { review: active.reviewExactCost, cancelled: false, abortConfirmed: false, signingStarted: false } : undefined
+  const quoteState: QuoteState | undefined = active.reviewExactCost ? { review: active.reviewExactCost, cancelled: false, abortConfirmed: false, signingStarted: false } : undefined
   try {
     const token = await (funding ?? client(active, payment, quoteState)).createPaymentToken({ recipient, amount })
     // Once funding responds, retain its exact token before another wallet call can fail.
     pending = { ...payment, state: 'pending', body: encodePeerPayBody(token) }
     save(store, pending)
   } catch {
-    if (quoteState?.abortConfirmed && !quoteState.signingStarted && store.getItem(key(payment)) === JSON.stringify(payment)) {
+    if ((quoteState?.abortConfirmed || quoteState?.shortfall) && !quoteState.signingStarted && store.getItem(key(payment)) === JSON.stringify(payment)) {
       try { store.removeItem(key(payment)) }
-      catch { throw new SavedPaymentError('No payment was sent. The cancelled transfer could not be removed from saved transfers.') }
+      catch { throw new SavedPaymentError('No payment was sent. This transfer could not be removed from saved transfers.') }
+      if (quoteState.shortfall) {
+        const unit = `${active.chain === 'ttn' ? 'test ' : ''}sat${quoteState.shortfall === 1 ? '' : 's'}`
+        throw new SavedPaymentError(`Nothing was sent. Add at least ${quoteState.shortfall.toLocaleString()} ${unit} or lower the amount, then review again.`)
+      }
       throw new SavedPaymentNotSent(quoteState.cancelled)
     }
     throw new SavedPaymentError(unknown)
