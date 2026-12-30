@@ -480,6 +480,17 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, amount
           <TextField
             label={`Amount (${unit.label})`}
             variant="outlined"
+            sx={{
+              containerType: 'inline-size',
+              // Keep the unit visible when the floating label cannot fit.
+              '@container (max-width: 12rem)': {
+                '& .MuiInputLabel-root': {
+                  position: 'static', transform: 'none', maxWidth: '100%', mb: 0.5,
+                  whiteSpace: 'normal', textWrap: 'balance', overflowWrap: 'anywhere', pointerEvents: 'auto'
+                },
+                '& .MuiOutlinedInput-notchedOutline legend': { maxWidth: 0 }
+              }
+            }}
             value={amountInput}
             onPaste={guardAmountPaste(unit.key, setDraft)}
             onChange={event => { setSendError(null); setDraft({ text: event.target.value, key: unit.key }) }}
