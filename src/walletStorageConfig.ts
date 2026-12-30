@@ -394,3 +394,11 @@ export function markWalletStorageSynced (
   for (const target of targets) next[walletStorageTargetId(target)] = syncedAt
   return { ...config, lastSuccessfulSyncAt: next }
 }
+
+/** A new location stays detached until setup resumes. Never sync across a handoff. */
+export function canRefreshBackups (config: NetworkWalletStorageConfig): boolean {
+  const pending = config.pendingOperation
+  if (!pending) return true
+  return pending.kind === 'add-backup' && ![config.primary, ...config.backups]
+    .some(target => walletStorageTargetsEqual(target, pending.target))
+}

@@ -1,4 +1,5 @@
 import {
+  canRefreshBackups,
   normalizeWalletStorageTarget,
   walletStorageTargetId,
   type NetworkWalletStorageConfig,
@@ -89,7 +90,7 @@ export function automaticBackupPlan(
   preferences: ResolvedBackupPreferences,
   due: (target: WalletStorageTarget) => boolean
 ) {
-  const enabled = preferences.automatic && config.pendingOperation?.kind !== 'set-primary';
+  const enabled = preferences.automatic && canRefreshBackups(config);
   return {
     sync: enabled && config.backups.some(due),
     setup: enabled ? missingPreferredBackups(config, preferences).find(due) : undefined,

@@ -211,6 +211,9 @@ it('distinguishes partial, total and primary failures without promising an autom
   expect(none).toContain('No backup updates verified');
   expect(none).toContain('Do not resend the payment');
   data.storageOperation.providerFailure = undefined;
+  data.storageOperation.syncOutcome.referenceMismatch = true;
+  expect(render(data)).toContain('Do not resend the payment');
+  data.storageOperation.syncOutcome.referenceMismatch = false;
   data.storageOperation.syncOutcome.primaryUnavailable = true;
   expect(render(data)).toContain('Check your main wallet location');
 });

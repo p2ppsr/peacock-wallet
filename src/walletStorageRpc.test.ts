@@ -17,6 +17,7 @@ afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
 describe('backup activity diagnostics', () => {
   it.each([
     ['getSyncChunk', 'single wallet sync record within its response-size limit', 'sourceUpgradeRequired'],
+    ['processSyncChunk', 'Result must be unique.', 'referenceMismatch'],
     ['processSyncChunk', 'Cannot uniquely match the stored transaction reference.', 'referenceMismatch'],
     ['commitSyncTransfer', 'current proof could not be verified', 'proofReconciliationRequired']
   ])('preserves %s recovery guidance without the RPC cause', (method, message, flag) => {

@@ -408,3 +408,73 @@ describe('one backup attempt per location', () => {
     expect(reconnect).toHaveBeenCalledTimes(2)
   })
 })
+
+it('does not recheck a completed destination every time a later location joins', async () => {
+  const { connections, backup, primary } = await fixture()
+  const local = new SyntheticProvider('local', undefined, 'primary')
+  const pass = { ...clearPendingWalletStorageOperation(config), backups: [backupTarget, { kind: 'local' } as const] }
+  backup.user.activeStorage = 'primary'
+  const reconnect = async (target: { kind: string }) => target.kind === 'local' ? local.asProvider() : backup.asProvider()
+  const find = backup.findOrInsertUser.bind(backup)
+  let calls = 0
+  vi.spyOn(backup, 'findOrInsertUser').mockImplementation(async () => {
+    if (++calls > 4) throw new Error('Backup just went offline')
+    return find()
+  })
+  const result = await connections.sync(pass, undefined, { reconnect })
+  expect(result.synced).toEqual(pass.backups)
+  expect(calls).toBe(4)
+  expect(local.rows).toEqual(primary.rows)
+})
+
+it('keeps an interrupted addition detached while refreshing existing copies', async () => {
+  const { connections } = await fixture()
+  const local = new SyntheticProvider('local', undefined, 'primary')
+  const pass = { ...config, backups: [{ kind: 'local' } as const] }
+  const reconnect = vi.fn(async () => local.asProvider())
+  const result = await connections.sync(pass, undefined, { reconnect })
+  expect(result.synced).toEqual(pass.backups)
+  expect(reconnect).toHaveBeenCalledTimes(1)
+  expect(pass.pendingOperation).toEqual(config.pendingOperation)
+  await expect(connections.sync({ ...pass, backups: [backupTarget] }, undefined, { reconnect })).rejects.toThrow(/interrupted/)
+  await expect(connections.sync({ ...pass, pendingOperation: { ...config.pendingOperation!, kind: 'set-primary' } }, undefined, { reconnect })).rejects.toThrow(/interrupted/)
+  expect(reconnect).toHaveBeenCalledTimes(1)
+})
+
+it('keeps previous delays and the live manager when a retry is cancelled after copying', async () => {
+  const { connections, backup, manager, publish } = await fixture()
+  const pass = { ...clearPendingWalletStorageOperation(config), backups: [backupTarget, { kind: 'local' } as const] }
+  backup.user.activeStorage = 'primary'
+  connections.delayBackup(backupTarget)
+  const cancelled = Object.assign(new Error('cancel'), { name: 'WalletStorageOperationCancelledError' })
+  const reconnect = async (target: { kind: string }) => {
+    if (target.kind === 'local') throw cancelled
+    return backup.asProvider()
+  }
+  await expect(connections.sync(pass, undefined, { reconnect })).rejects.toBe(cancelled)
+  expect(connections.backupDue(backupTarget)).toBe(false)
+  expect(connections.backupDue({ kind: 'local' })).toBe(true)
+  expect(publish).not.toHaveBeenCalled()
+  expect(connections.manager).toBe(manager)
+})
+
+it('discards a rejected registration, replaying only prior registrations without recopying', async () => {
+  const { connections, backup, primary } = await fixture()
+  const local = new SyntheticProvider('local', undefined, 'primary')
+  const pass = { ...clearPendingWalletStorageOperation(config), backups: [backupTarget, { kind: 'local' } as const] }
+  backup.user.activeStorage = 'primary'
+  const reconnect = async (target: { kind: string }) => target.kind === 'local' ? local.asProvider() : backup.asProvider()
+  const find = local.findOrInsertUser.bind(local)
+  let calls = 0
+  vi.spyOn(local, 'findOrInsertUser').mockImplementation(async () => {
+    if (++calls === 4) throw new Error('Registration failed')
+    return find()
+  })
+  const result = await connections.sync(pass, undefined, { reconnect })
+  expect(result.synced).toEqual([backupTarget])
+  expect(result.phase).toBe('verify')
+  expect(result.errors.get('local')?.message).toBe('Registration failed')
+  expect(backup.writes).toBe(primary.rows.size + 1)
+  expect(local.writes).toBe(primary.rows.size + 1)
+  expect(connections.manager.getStores().map(s => s.storageIdentityKey)).toEqual(['primary', 'backup'])
+})

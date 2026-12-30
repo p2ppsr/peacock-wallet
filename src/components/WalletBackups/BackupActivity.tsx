@@ -86,6 +86,11 @@ export default function BackupActivity({
                   ? 'Your wallet is ready. You can choose a different backup; data already copied has been kept.'
                   : 'See each location below for its last successful backup.'}
         </Typography>
+        {outcome?.referenceMismatch && !operation.providerFailure?.referenceMismatch && (
+          <Typography variant="body2" sx={{ mt: 1 }}>
+            A transaction could not be matched. Keep your copies and contact support. Do not resend the payment.
+          </Typography>
+        )}
         {operation.providerFailure && (
           <Typography variant="body2" sx={{ mt: 1, overflowWrap: 'anywhere' }}>
             {backupLocationLabel(operation.providerFailure.target)}: {operation.providerFailure.referenceMismatch

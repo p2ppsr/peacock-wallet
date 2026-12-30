@@ -1,7 +1,7 @@
 import { StorageClient } from '@bsv/wallet-toolbox-client'
 import { backupLocationLabel } from './walletBackupPresentation'
 import type { WalletStorageTarget } from './walletStorageConfig'
-import { getBoundedWalletStorageDownloadChunk } from './walletStorageRuntime'
+import { getBoundedWalletStorageDownloadChunk, isAmbiguousBackupRecord } from './walletStorageRuntime'
 
 export interface WalletStorageFailure {
   target: WalletStorageTarget
@@ -47,7 +47,7 @@ export class WalletStorageProviderError extends Error implements WalletStorageFa
     this.name = 'WalletStorageProviderError'
     this.timedOut = /timed out waiting for authenticated response/i.test(detail)
     this.proofReconciliationRequired = (method === 'processSyncChunk' || method === 'commitSyncTransfer') && /current proof could not be verified/.test(original)
-    this.referenceMismatch = /cannot uniquely match the stored transaction reference/i.test(original)
+    this.referenceMismatch = isAmbiguousBackupRecord(original)
     this.sourceUpgradeRequired = method === 'getSyncChunk' && /single wallet sync record within its response-size limit/.test(original)
   }
 }

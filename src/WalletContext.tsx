@@ -37,6 +37,7 @@ import {
   parseWalletStorageSyncProgress,
   findStoreForTarget,
   getBoundedWalletStorageUploadChunk,
+  isAmbiguousBackupRecord,
   summarizeWalletStorageSyncChunk,
   type WalletStorageProviderStatus
 } from './walletStorageRuntime'
@@ -182,7 +183,7 @@ export interface WalletStorageOperationState {
   busy: boolean
   automatic?: boolean
   providerFailure?: WalletStorageFailure
-  syncOutcome?: { saved: number; total: number; primaryUnavailable: boolean }
+  syncOutcome?: { saved: number; total: number; primaryUnavailable: boolean; referenceMismatch?: boolean }
   kind?: WalletStorageOperationKind | 'sync-backups' | 'remove-backup' | 'local-benchmark' | 'cancel-setup' | 'portable-data'
   error?: string
   cancelled?: boolean
@@ -1350,6 +1351,8 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
       const message = error?.message || String(error)
       const result = error instanceof IncompleteBackupSync ? error.result : undefined
       const cause = result?.errors.values().next().value ?? error
+      const failures = result ? [...result.errors.values()] : []
+      const ambiguousCount = failures.filter(failure => isAmbiguousBackupRecord(failure.message)).length
       setStorageOperation(previous => ({
         ...previous,
         busy: false,
@@ -1359,7 +1362,8 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
         syncOutcome: result && {
           saved: result.synced.length,
           total: result.synced.length + result.errors.size + result.deferred.length,
-          primaryUnavailable: result.phase === 'primary'
+          primaryUnavailable: result.phase === 'primary',
+          referenceMismatch: ambiguousCount > 0
         },
         providerFailure: cause instanceof WalletStorageProviderError
           ? walletStorageFailureDetails(cause)
@@ -1373,9 +1377,10 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
           severity: 'error',
           context: {
             operation: kind, automatic, phase: result.phase,
-            savedCount: result.synced.length, failedCount: result.errors.size, deferredCount: result.deferred.length,
-            failureClass: cause instanceof WalletStorageProviderError && cause.referenceMismatch
-              ? 'reference-mismatch' : describeDiagnosticError(cause).failureClass,
+            updatedCount: result.synced.length, failedCount: result.errors.size, deferredCount: result.deferred.length,
+            ambiguousCount,
+            connectionFailureCount: failures.filter(failure => /network|offline|failed to fetch|timed? out|timeout|connection/i.test(failure.message)).length,
+            failureClass: isAmbiguousBackupRecord(cause.message) ? 'reference-mismatch' : describeDiagnosticError(cause).failureClass,
             targetKind: result.phase === 'primary' ? 'primary' : result.errors.keys().next().value?.startsWith('remote:') ? 'remote' : 'local'
           }
         })

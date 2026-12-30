@@ -1,6 +1,6 @@
 import { WalletStorageManager, type StorageProvider, type sdk } from '@bsv/wallet-toolbox-client'
 import type { NetworkWalletStorageConfig, WalletStorageTarget } from './walletStorageConfig'
-import { walletStorageTargetId } from './walletStorageConfig'
+import { canRefreshBackups, walletStorageTargetId } from './walletStorageConfig'
 import { findStoreForTarget } from './walletStorageRuntime'
 import { changePrimary, recoverPrimary, reconnectLocations } from './walletPrimaryChange'
 import { requireActiveLocation } from './walletLocationError'
@@ -260,7 +260,7 @@ export class WalletStorageConnections {
       checkCancelled?: () => void
     } = {}
   ) {
-    const primaryId = walletStorageTargetId(config.primary)
+    if (!canRefreshBackups(config)) throw new Error('Finish the interrupted storage change before syncing.')
     const synced: WalletStorageTarget[] = []
     const errors = new Map<string, Error>()
     const deferred = options.automatic ? config.backups.filter(target => !this.backupDue(target)) : []
@@ -279,45 +279,58 @@ export class WalletStorageConnections {
       return { synced, errors, deferred, phase: 'primary' }
     }
     const providers = new Map(this.providers)
-    const healthy = new Map([[primaryId, providers.get(primaryId)!]])
     let phase: string | undefined
     for (const target of due) {
       options.checkCancelled?.()
       let step = 'connect'
       const id = walletStorageTargetId(target)
       try {
-        // Open a detached copy in isolation. attach(..., true) would copy it once
-        // here and again below, or fall through to a stale client after an error.
-        const provider = options.reconnect && !findStoreForTarget(this.manager.getStores(), target)
-          ? await options.reconnect(target)
-          : providers.get(id)
+        // Reopen a missing or previously failed location exactly once. Never fall
+        // through to the stale client after a failed reconnect.
+        let provider = providers.get(id)
+        if (options.reconnect && (!provider || this.retries.has(id))) provider = await options.reconnect(target)
         if (!provider) throw new Error('Reconnect this backup location and try again.')
         options.checkCancelled?.()
         step = 'copy'
         await this.copyToBackup(provider, config, progress)
-        step = 'verify'
-        const candidate = new Map(healthy).set(id, provider)
-        const prepared = await this.prepare(candidate)
-        await prepared.getAuth(true)
-        const stores = prepared.getStores()
-        requireActiveLocation(stores, prepared.isActiveEnabled, config)
-        if (!findStoreForTarget(stores, target)?.isBackup) {
-          throw new Error('Could not verify this backup location.')
-        }
-        next = prepared
-        healthy.set(id, provider)
         providers.set(id, provider)
-        this.retries.delete(id)
         synced.push(target)
       } catch (error) {
         if (error instanceof Error && error.name === 'WalletStorageOperationCancelledError') throw error
         phase ??= step
-        this.delayBackup(target)
         errors.set(id, error instanceof Error ? error : new Error(String(error)))
+      }
+    }
+    // Register each copy once in a private session. A rejected registration may
+    // have partially modified that manager. Only then rebuild it, replaying
+    // successful registrations without copying pages again.
+    for (let index = 0; index < synced.length;) {
+      options.checkCancelled?.()
+      const target = synced[index]
+      const id = walletStorageTargetId(target)
+      try {
+        await next.addWalletStorageProvider(providers.get(id)!)
+        await next.getAuth(true)
+        const stores = next.getStores()
+        requireActiveLocation(stores, next.isActiveEnabled, config)
+        if (!findStoreForTarget(stores, target)?.isBackup) throw new Error('Could not verify this backup location.')
+        index++
+      } catch (error) {
+        if (error instanceof Error && error.name === 'WalletStorageOperationCancelledError') throw error
+        phase ??= 'verify'
+        errors.set(id, error instanceof Error ? error : new Error(String(error)))
+        synced.splice(index, 1)
+        next = await this.primaryOnly(config)
+        index = 0
       }
     }
     options.checkCancelled?.()
     this.commit(next, providers)
+    for (const target of due) {
+      const id = walletStorageTargetId(target)
+      if (errors.has(id)) this.delayBackup(target)
+      else this.retries.delete(id)
+    }
     return { synced, errors, deferred, phase }
   }
 
