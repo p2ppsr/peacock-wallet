@@ -51,8 +51,11 @@ export type SavedPayment = {
 
 const identityKey = /^0[23][0-9a-f]{64}$/
 const paymentId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
-const unreadable = 'Saved payments could not be read. Check your wallet records before sending again.'
-const unknown = 'We couldn’t confirm this payment. Check the saved payment below.'
+const checkOriginal = 'Check your wallet activity and ask the recipient. Don’t pay again.'
+export const unreadablePayments = `Saved payments could not be read. ${checkOriginal}`
+export const uncertainPayment = `This payment may have gone through. ${checkOriginal}`
+const retryDelivery = 'Retrying delivery uses the same payment. You won’t pay twice.'
+export const deliveryUnknown = `Couldn’t verify delivery. ${retryDelivery}`
 const duplicate = 'Message Box send failed with HTTP 400 (ERR_DUPLICATE_MESSAGE).'
 const sending = new Set<string>()
 
@@ -69,11 +72,11 @@ function read(store: Store, name: string, sender: string, chain: WalletChain): S
         !Number.isSafeInteger(payment.amount) || payment.amount <= 0 ||
         !['creating', 'pending', 'delivered'].includes(payment.state) ||
         (payment.state === 'pending' ? typeof payment.body !== 'string' : payment.body !== undefined)) {
-      throw new SavedPaymentError(unreadable)
+      throw new SavedPaymentError(unreadablePayments)
     }
     return payment
   } catch {
-    throw new SavedPaymentError(unreadable)
+    throw new SavedPaymentError(unreadablePayments)
   }
 }
 
@@ -107,7 +110,7 @@ async function verifyToken(active: ActivePaymentWallet, payment: SavedPayment, t
   const beef = normalizeBRC100ByteArray(token.transaction)
   const { derivationPrefix, derivationSuffix } = token.customInstructions
   if (!beef?.length || token.amount !== payment.amount ||
-      typeof derivationPrefix !== 'string' || typeof derivationSuffix !== 'string') throw new SavedPaymentError(unknown)
+      typeof derivationPrefix !== 'string' || typeof derivationSuffix !== 'string') throw new SavedPaymentError(uncertainPayment)
   const { publicKey } = await active.wallet.getPublicKey({
     protocolID: [2, '3241645161d8'],
     keyID: `${derivationPrefix} ${derivationSuffix}`,
@@ -118,7 +121,7 @@ async function verifyToken(active: ActivePaymentWallet, payment: SavedPayment, t
   const matches = outputs.filter(output =>
     output.satoshis === payment.amount && output.lockingScript.toHex() === lockingScript)
   const index = token.outputIndex ?? 0
-  if (!Number.isSafeInteger(index) || matches.length !== 1 || matches[0] !== outputs[index]) throw new SavedPaymentError(unknown)
+  if (!Number.isSafeInteger(index) || matches.length !== 1 || matches[0] !== outputs[index]) throw new SavedPaymentError(uncertainPayment)
 }
 
 function inspectPlan(wallet: Wallet, reference: string, unsigned: Transaction, recipientAmount: number) {
@@ -151,7 +154,7 @@ function client(active: ActivePaymentWallet, funding?: SavedPayment, quoteState?
         return async (...[args, originator]: Parameters<WalletInterface['createAction']>) => {
           await requireWallet(active)
           if (created || (quoteState && (args.options?.signAndProcess !== false ||
-              args.outputs?.length !== 1 || args.outputs[0].satoshis !== funding.amount))) throw new SavedPaymentError(unknown)
+              args.outputs?.length !== 1 || args.outputs[0].satoshis !== funding.amount))) throw new SavedPaymentError(uncertainPayment)
           created = true
           let result: Awaited<ReturnType<WalletInterface['createAction']>>
           try {
@@ -176,7 +179,7 @@ function client(active: ActivePaymentWallet, funding?: SavedPayment, quoteState?
       if (funding && property === 'signAction') {
         return async (...[args, originator]: Parameters<WalletInterface['signAction']>) => {
           await requireWallet(active)
-          if (!reference || args.reference !== reference || signing) throw new SavedPaymentError(unknown)
+          if (!reference || args.reference !== reference || signing) throw new SavedPaymentError(uncertainPayment)
           signing = true
           if (quoteState) {
             if (!(target instanceof Wallet) || !unsigned) throw new SavedPaymentError('The exact pending payment is unavailable.')
@@ -198,7 +201,7 @@ function client(active: ActivePaymentWallet, funding?: SavedPayment, quoteState?
       }
       if (funding && property === 'abortAction') {
         return async (...[args, originator]: Parameters<WalletInterface['abortAction']>) => {
-          if (!reference || args.reference !== reference) throw new SavedPaymentError(unknown)
+          if (!reference || args.reference !== reference) throw new SavedPaymentError(uncertainPayment)
           await requireWallet(active, !quoteState || quoteState.signingStarted)
           const result = await target.abortAction(args, originator)
           if (quoteState) quoteState.abortConfirmed = result.aborted === true
@@ -228,7 +231,7 @@ export async function deliverSavedPayment(active: ActivePaymentWallet, store: St
       throw new SavedPaymentError('Review the saved payment again before retrying.')
     }
     try { await verifyToken(active, current, decodePeerPayBody(current.body)) }
-    catch { throw new SavedPaymentError('The saved payment could not be verified. Check its wallet record before retrying.') }
+    catch { throw new SavedPaymentError(`The saved payment could not be verified. ${checkOriginal}`) }
     await requireWallet(active)
     try {
       await (relay ?? client(active)).sendMessage({
@@ -237,7 +240,7 @@ export async function deliverSavedPayment(active: ActivePaymentWallet, store: St
     } catch (error) {
       // The authenticated relay response identifies the same recipient and deterministic message.
       if (!(error instanceof Error) || error.message !== duplicate) {
-        throw new SavedPaymentError('Delivery is still unconfirmed. Retry delivery of this saved payment.')
+        throw new SavedPaymentError(deliveryUnknown)
       }
     }
     save(store, { ...current, state: 'delivered', body: undefined })
@@ -267,7 +270,7 @@ export async function sendSavedPayment(
   const payment: SavedPayment = { version: 1, id, sender: active.sender, recipient, amount, chain: active.chain, host: active.host, deliveryHost, state: 'creating' }
   if (store.getItem(key(payment)) || listSavedPayments(store, active.sender, active.chain)
     .some(previous => previous.recipient === recipient && previous.amount === amount)) {
-    throw new SavedPaymentError('This payment is already saved. Check it below before sending the same amount again.')
+    throw new SavedPaymentError('This payment is already saved. Open Saved payments instead of paying again.')
   }
   // A crash or a lost creation response leaves a visible intent instead of a blank send form.
   try { save(store, payment) }
@@ -289,7 +292,7 @@ export async function sendSavedPayment(
       }
       throw new SavedPaymentNotSent(quoteState.cancelled)
     }
-    throw new SavedPaymentError(unknown)
+    throw new SavedPaymentError(uncertainPayment)
   } finally {
     notifyWalletBalanceUpdated()
   }
@@ -307,7 +310,9 @@ export async function checkSavedPayment(active: ActivePaymentWallet, store: Stor
   await requireWallet(active)
   if (history.totalActions === 1 && history.actions.length === 1 && history.actions[0].isOutgoing &&
       history.actions[0].labels?.includes(match)) {
-    return 'The original transaction appears in this wallet. Keep the saved payment while its delivery is unconfirmed.'
+    return payment.state === 'pending'
+      ? `Wallet record found. ${retryDelivery}`
+      : 'Wallet record found. Ask the recipient if they received it. Don’t pay again.'
   }
-  return 'The wallet hasn’t confirmed this transaction. Wait for it to sync and check again.'
+  return `Couldn’t match a wallet record. ${checkOriginal}`
 }

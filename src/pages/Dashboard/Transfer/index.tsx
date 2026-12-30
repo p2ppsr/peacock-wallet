@@ -59,6 +59,9 @@ import {
   checkSavedPayment,
   deliverSavedPayment,
   listSavedPayments,
+  deliveryUnknown,
+  uncertainPayment,
+  unreadablePayments,
   SavedPaymentError,
   SavedPaymentNotSent,
   sendSavedPayment,
@@ -92,6 +95,11 @@ type ResolvedIdentity = {
 }
 type FeeReview = { quote: PeerPaymentQuote; phase: 'reviewing' | 'sending' | 'releasing' }
 const FEE_REVIEW_TIMEOUT_MS = 120_000
+
+const receiptLayout = {
+  '& .MuiAlert-icon': { display: { xs: 'none', sm: 'flex' } },
+  '& .MuiAlert-message': { minWidth: 0, overflowWrap: 'anywhere' }
+}
 
 function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, amountToReturn, identityClient, walletClient, senderIdentity, chain, adminOriginator }: PaymentFormProps) {
   const [searchValue, setSearchValue] = useState(defaultRecipient ?? '')
@@ -282,7 +290,7 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, amount
     } }
   }
   const reportError = (error: unknown) => {
-    setSendError(error instanceof SavedPaymentError ? error.message : 'We couldn’t verify this payment. Check your saved payments before sending again.')
+    setSendError(error instanceof SavedPaymentError ? error.message : uncertainPayment)
   }
   const performSend = async (verifyReview = assertCurrent) => {
     if (!canSend || !peerPay || !walletClient || sendingRef.current) return
@@ -347,30 +355,31 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, amount
         <Alert
           severity="success"
           onClose={() => setLastSent(null)}
-          sx={{ borderRadius: 2 }}
+          sx={{ ...receiptLayout, borderRadius: 2 }}
         >
           <AlertTitle>Sent to the recipient’s inbox</AlertTitle>
           {formatAmount(lastSent.amount)} to {lastSent.identity.name ?? shortKey(lastSent.identity.identityKey)}. The recipient can accept it in Receive.
         </Alert>
       )}
-      {saved === null && <Alert severity="error">Saved payments could not be read. Check your wallet records before sending again.</Alert>}
+      {saved === null && <Alert severity="error" sx={receiptLayout}>{unreadablePayments}</Alert>}
       {saved && saved.length > 0 && (
         <Box component="section" aria-label="Saved payments">
           <Stack spacing={1.5}>
             <Typography variant="h6">Saved payments</Typography>
             {saved.map(payment => (
-              <Alert key={payment.id} severity="warning">
+              <Alert key={payment.id} severity="warning" sx={receiptLayout}>
                 <AlertTitle>{formatAmount(payment.amount)} to {shortKey(payment.recipient)}</AlertTitle>
                 <Typography variant="body2" role={checked?.id === payment.id ? 'status' : undefined}>
                   {checked?.id === payment.id ? checked.message : (
-                    payment.state === 'pending'
-                      ? 'Delivery is unconfirmed. Retry the saved payment to the same recipient.'
-                      : 'The wallet hasn’t confirmed this payment. Check the original before sending again.'
+                    payment.state === 'pending' ? deliveryUnknown : uncertainPayment
                   )}
                 </Typography>
-                <Stack direction="row" flexWrap="wrap" spacing={1} sx={{ mt: 1 }}>
-                  {payment.state === 'pending' && <Button disabled={sending} onClick={() => void recover(payment, true)}>Retry delivery</Button>}
-                  <Button disabled={sending} onClick={() => void recover(payment, false)}>Check wallet record</Button>
+                <Stack direction="row" flexWrap="wrap" gap={1} sx={{
+                  ...permissionActionColors, mt: 1,
+                  '& button': { px: 1, minHeight: 44, maxWidth: '100%', whiteSpace: 'normal' }
+                }}>
+                  {payment.state === 'pending' && <Button variant="contained" disabled={sending} onClick={() => void recover(payment, true)}>Retry delivery</Button>}
+                  <Button variant="outlined" disabled={sending} onClick={() => void recover(payment, false)}>Check wallet record</Button>
                 </Stack>
               </Alert>
             ))}
