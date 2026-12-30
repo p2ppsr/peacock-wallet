@@ -84,9 +84,6 @@
   "overrides": {
     "satoshi-shop-client": {
       "@bsv/sdk": "$@bsv/sdk"
-    },
-    "engine.io-client@6.6.8": {
-      "ws": "8.23.1"
     }
   }
 }
