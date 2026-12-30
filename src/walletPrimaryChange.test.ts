@@ -135,6 +135,7 @@ it('switches to a newer-clock backup, verifies after reopen, then switches back 
   expect(journal[0].pendingOperation?.providerKeys).toEqual([localKey, remoteKey]);
   expect(changed.pendingOperation).toBeUndefined();
   expect(changed.primary).toEqual(target);
+  expect(changed.lastSuccessfulSyncAt).toEqual(config.lastSuccessfulSyncAt);
   await expect(old.runAsWriter(async () => true)).rejects.toThrow(/Reconnect/);
   const reopened = await reopen(remote, changed);
   await reopened.attach(primary, local, changed);

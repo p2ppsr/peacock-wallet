@@ -119,6 +119,22 @@ describe('backup setup failure isolation with real Toolbox manager', () => {
     expect(publish).not.toHaveBeenCalled()
   })
 
+  it('snapshots a mutable provider selection before merging and rejects non-boolean acknowledgements', async () => {
+    const { primary, backup, connections, publish } = await fixture()
+    vi.spyOn(backup, 'findOrInsertUser').mockImplementation(async () => ({ user: backup.user, isNew: false }))
+    const merge = primary.processSyncChunk.bind(primary)
+    vi.spyOn(primary, 'processSyncChunk').mockImplementationOnce(async (...args) => {
+      backup.user.activeStorage = 'another-device'
+      return merge(...args)
+    })
+    const change = vi.spyOn(backup, 'compareAndSetActive').mockResolvedValue('yes' as unknown as boolean)
+    await expect(connections.attach(backupTarget, backup.asProvider(), config, undefined, true)).rejects.toThrow(/location changed/)
+    expect(change).toHaveBeenCalledWith(expect.anything(), 'backup', 'primary')
+    expect(backup.writes).toBe(0)
+    expect(backup.user.activeStorage).toBe('another-device')
+    expect(publish).not.toHaveBeenCalled()
+  })
+
   it('preserves cached and persisted primary access after a partial conflict merge and resumes saved pages', async () => {
     const { primary, backup, manager, publish, connections } = await fixture()
     primary.failWrite = 2
@@ -297,4 +313,98 @@ it('refreshes a one-off export copy without enrolling a provider or changing bac
   expect(publish).not.toHaveBeenCalled()
   expect(preferences.backups).toEqual([])
   expect(preferences.automaticBackups).toBe(false)
+})
+
+describe('one backup attempt per location', () => {
+  const local = { kind: 'local' } as const
+  const configured = { ...clearPendingWalletStorageOperation(config), backups: [backupTarget, local] }
+  const automatic = { automatic: true }
+
+  it('keeps copying healthy data during a prolonged outage and bypasses the delay for manual recovery', async () => {
+    const { primary, connections } = await fixture()
+    const localProvider = new SyntheticProvider('local', undefined, 'primary')
+    const remote = new SyntheticProvider('backup', backupTarget.url, 'primary')
+    await connections.attach(local, localProvider.asProvider(), configured)
+    await connections.attach(backupTarget, remote.asProvider(), configured)
+    remote.failAvailable = true
+    let minutes = 0
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => 1_800_000_000_000 + minutes * 60_000)
+    const failed: number[] = []
+    try {
+      for (let i = 0; i < 559; i++) {
+        minutes = i * 5
+        if (i === 2) primary.rows.add('new activity')
+        const pass = await connections.sync(configured, undefined, automatic)
+        if (pass.errors.size) failed.push(minutes)
+        expect(pass.synced).toEqual([local])
+        expect(localProvider.rows).toEqual(primary.rows)
+      }
+      expect(failed.slice(0, 7)).toEqual([0, 5, 15, 35, 75, 135, 195])
+      expect(failed).toHaveLength(50)
+      remote.failAvailable = false
+      const retried = await connections.sync(configured)
+      expect(retried.synced).toEqual(configured.backups)
+      expect(remote.rows).toEqual(primary.rows)
+      expect((await connections.sync(configured, undefined, automatic)).synced).toEqual(configured.backups)
+    } finally { clock.mockRestore() }
+  })
+
+  it('never trusts an old provider after a reconnect failed, and copies once on recovery', async () => {
+    const { primary, connections } = await fixture()
+    const single = { ...configured, backups: [backupTarget] }
+    const old = new SyntheticProvider('backup', backupTarget.url, 'primary')
+    await connections.attach(backupTarget, old.asProvider(), single)
+    old.failAvailable = true
+    await connections.sync(single)
+    old.failAvailable = false
+    const fresh = new SyntheticProvider('backup', backupTarget.url, 'primary')
+    const reconnect = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(fresh.asProvider())
+    const offline = await connections.sync(single, undefined, { reconnect })
+    expect(offline.synced).toEqual([])
+    expect(offline.errors.size).toBe(1)
+    expect(old.writes).toBe(0)
+    expect((await connections.sync(single, undefined, { automatic: true, reconnect })).deferred).toEqual([backupTarget])
+    expect((await connections.sync(single, undefined, { reconnect })).synced).toEqual([backupTarget])
+    expect(reconnect).toHaveBeenCalledTimes(2)
+    expect(fresh.writes).toBe(primary.rows.size + 1) // one page per row, one end page
+    expect(fresh.rows).toEqual(primary.rows)
+  })
+
+  it('checks the primary once before retrying and keeps all copies when it is unreachable', async () => {
+    const { primary, connections, manager, publish } = await fixture()
+    const reconnect = vi.fn()
+    primary.failAvailable = true
+    const check = vi.spyOn(primary, 'makeAvailable')
+    const failed = await connections.sync(configured, undefined, { ...automatic, reconnect })
+    expect(failed.phase).toBe('primary')
+    expect(failed.synced).toEqual([])
+    expect(failed.errors.size).toBe(2)
+    expect((await connections.sync(configured, undefined, automatic)).deferred).toEqual(configured.backups)
+    expect(reconnect).not.toHaveBeenCalled()
+    expect(check).toHaveBeenCalledOnce()
+    expect(connections.manager).toBe(manager)
+    expect(publish).not.toHaveBeenCalled()
+    expect(primary.rows).toEqual(new Set(['main-data']))
+  })
+
+  it('rejects a different wallet before copying, and leaves both providers untouched', async () => {
+    const { primary, backup, connections, publish } = await fixture()
+    backup.user.identityKey = 'another-profile'
+    await expect(connections.attach(backupTarget, backup.asProvider(), config, undefined, true)).rejects.toThrow(/verify the wallet/)
+    expect(primary.writes + backup.writes).toBe(0)
+    expect(publish).not.toHaveBeenCalled()
+  })
+
+  it('records a missing destination, delays only its profile and never retries cancellation', async () => {
+    const single = { ...configured, backups: [backupTarget] }
+    const first = await fixture(), second = await fixture()
+    const reconnect = vi.fn(async () => { throw new Error('timeout') })
+    const pass = await first.connections.sync(single, undefined, { ...automatic, reconnect })
+    expect(pass.errors.size).toBe(1)
+    expect((await first.connections.sync(single, undefined, { ...automatic, reconnect })).deferred).toEqual([backupTarget])
+    const cancel = Object.assign(new Error('cancel'), { name: 'WalletStorageOperationCancelledError' })
+    await expect(second.connections.sync(single, undefined, { ...automatic, reconnect: async () => { throw cancel } })).rejects.toBe(cancel)
+    expect((await second.connections.sync(single, undefined, { ...automatic, reconnect })).errors.size).toBe(1)
+    expect(reconnect).toHaveBeenCalledTimes(2)
+  })
 })

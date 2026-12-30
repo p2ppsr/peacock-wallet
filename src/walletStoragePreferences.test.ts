@@ -6,6 +6,7 @@ import {
 } from './walletStorageConfig';
 import { loadProfileWalletStorageConfig, walletProfileStorage } from './walletStorageProfiles';
 import {
+  automaticBackupPlan,
   loadDeviceBackupPreferences,
   saveDeviceBackupPreferences,
   resolveBackupPreferences,
@@ -93,4 +94,19 @@ it('preserves existing independent setups and never uses global preferences to c
   expect(adopted.backups).toEqual([]);
   expect(adopted.localStorageIdentityKey).toBe(migrated.localStorageIdentityKey);
   expect(missingPreferredBackups(adopted, resolveBackupPreferences(adopted, device))).toEqual([]);
+});
+
+it('keeps existing copies current while a device preference is offline or awaits explicit resume', () => {
+  const local = { kind: 'local' } as const;
+  const remote = { kind: 'remote', url: 'https://another.example' } as const;
+  const device = { mode: 'device' as const, backups: [remote, local], automatic: true };
+  const config = { ...createDefaultWalletStorageConfig('https://primary.example', () => '1'.repeat(64)), backups: [local] };
+  expect(automaticBackupPlan(config, device, () => true)).toEqual({ sync: true, setup: remote });
+  expect(automaticBackupPlan(config, device, t => t.kind !== 'remote')).toEqual({ sync: true, setup: undefined });
+  const pending = { id: 'unfinished', kind: 'add-backup' as const, target: remote, startedAt: config.updatedAt };
+  expect(automaticBackupPlan({ ...config, pendingOperation: pending }, device, () => true))
+    .toEqual({ sync: true, setup: undefined });
+  expect(automaticBackupPlan({ ...config, pendingOperation: { ...pending, kind: 'set-primary', target: local } }, device, () => true))
+    .toEqual({ sync: false, setup: undefined });
+  expect(automaticBackupPlan(config, { ...device, automatic: false }, () => true)).toEqual({ sync: false, setup: undefined });
 });

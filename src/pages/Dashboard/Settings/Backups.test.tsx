@@ -182,3 +182,35 @@ describe('backup page safety and accessible structure', () => {
     );
   });
 });
+
+it('distinguishes partial, total and primary failures without promising an automatic retry when disabled', () => {
+  const data = props();
+  data.automaticBackups = false;
+  const local = { kind: 'local' } as const;
+  const remote = { kind: 'remote', url: 'https://backup.example.com' } as const;
+  data.storageConfig.backups = [local, remote];
+  data.storageProviders.push(
+    { role: 'backup', target: local, state: 'backup', lastSuccessfulSyncAt: '2026-01-01T00:00:00Z' },
+    { role: 'backup', target: remote, state: 'unavailable', lastSuccessfulSyncAt: '2025-01-01T00:00:00Z' }
+  );
+  data.storageOperation = {
+    busy: false, kind: 'sync-backups', startedAt: 1, progress: [], error: 'private underlying detail',
+    syncOutcome: { saved: 1, total: 2, primaryUnavailable: false },
+  };
+  const partial = render(data);
+  expect(partial).toContain('Updated 1 of 2 backup copies');
+  expect(partial).toContain('Automatic sync is off');
+  expect(partial).toContain('Try sync again');
+  expect(partial).toContain('2025-01-01T00:00:00Z');
+  expect(partial).not.toMatch(/automatically|will retry|private underlying detail|Backup sync finished/);
+  data.storageOperation.syncOutcome.saved = 0;
+  data.storageOperation.providerFailure = {
+    target: remote, method: 'processSyncChunk', timedOut: false, referenceMismatch: true,
+  };
+  const none = render(data);
+  expect(none).toContain('No backup updates verified');
+  expect(none).toContain('Do not resend the payment');
+  data.storageOperation.providerFailure = undefined;
+  data.storageOperation.syncOutcome.primaryUnavailable = true;
+  expect(render(data)).toContain('Check your main wallet location');
+});

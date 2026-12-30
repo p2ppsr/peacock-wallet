@@ -23,17 +23,18 @@ export function backupNeedsRefresh(provider: WalletStorageProviderStatus): boole
   );
 }
 
-export function backupStatus(provider: WalletStorageProviderStatus): {
+export function backupStatus(provider: WalletStorageProviderStatus, automatic = true): {
   label: string;
   color: 'success' | 'warning' | 'default';
   description: string;
 } {
   if (provider.state === 'unavailable')
     return {
-      label: 'Cannot connect',
+      label: provider.target.kind === 'local' ? 'Check device copy' : 'Check remote copy',
       color: 'warning',
-      description:
-        'We will try again automatically while the app is open. Previously saved data stays where it is.',
+      description: automatic
+        ? 'Peacock will retry. Keep any previous copy.'
+        : 'Try syncing again. Keep any previous copy.',
     };
   if (
     provider.error ||
@@ -55,7 +56,7 @@ export function backupStatus(provider: WalletStorageProviderStatus): {
     return {
       label: 'First backup not finished',
       color: 'warning',
-      description: 'Keep the app open to finish saving your first copy.',
+      description: automatic ? 'Keep the app open to finish saving your first copy.' : 'Sync now to save your first copy.',
     };
   if (backupNeedsRefresh(provider))
     return {
@@ -67,13 +68,12 @@ export function backupStatus(provider: WalletStorageProviderStatus): {
   return {
     label: 'Backup saved',
     color: 'success',
-    description:
-      'A copy was saved at the time shown below. New activity will be copied automatically while the app is open.',
+    description: 'A copy was saved at the time shown below.',
   };
 }
 
 export function backupSummary(providers: WalletStorageProviderStatus[], busy = false): string {
-  if (busy) return 'Updating your backup copies. Any previous warnings will be checked again as each location finishes.';
+  if (busy) return 'Updating your backup copies…';
   const backups = providers.filter((provider) => provider.role === 'backup');
   if (!backups.length) return 'Add a backup to keep an extra copy of your wallet data.';
   if (backups.some((provider) => provider.state !== 'backup' || provider.error)) {

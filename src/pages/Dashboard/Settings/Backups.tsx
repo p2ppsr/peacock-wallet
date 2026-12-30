@@ -176,6 +176,7 @@ export function BackupSettingsView({
   return (
     <Box
       sx={{
+        ...permissionActionColors,
         maxWidth: 1120,
         bgcolor: 'background.default',
         color: 'text.primary',
@@ -183,6 +184,7 @@ export function BackupSettingsView({
         mx: 'auto',
         px: { xs: 2, md: 3 },
         py: 3,
+        overflowWrap: 'anywhere',
         '& .MuiButton-root': actionStyle,
       }}
     >
@@ -198,10 +200,8 @@ export function BackupSettingsView({
         Backups
       </Typography>
       {!checking && <Typography color="text.secondary" sx={{ mb: 3 }}>
-        {profileName}: manage copies of this profile’s wallet data. Other profiles have their own data and copies; select each profile separately to back it up.
+        {profileName} · Each profile has its own backups.
       </Typography>}
-      {!checking && preferences}
-      {!checking && sharedBackupRules && <Alert severity="info" sx={{ mb: 2 }}>Backup locations follow device defaults above. Choose independent settings to change locations only for this profile. Its main wallet location remains profile-specific.</Alert>}
       {network === 'testnet' && (
         <Alert severity="info" sx={{ mb: 2 }}>
           These backups belong to your test wallet.
@@ -227,15 +227,12 @@ export function BackupSettingsView({
             )
           ) : (
             <>
-              <Box>
+              {!storageOperation.syncOutcome && <Box>
                 <Typography component="h2" variant="h5" fontWeight={700}>
                   Your backup overview
                 </Typography>
                 <Typography sx={{ mt: 1 }}>{backupSummary(storageProviders, busy)}</Typography>
-              </Box>
-              <Typography variant="body2" color="text.secondary">
-                {automaticBackups ? 'Peacock checks this profile for changes every five minutes while it is open, and tries again when your connection returns.' : 'Automatic sync is off for this profile. Choose Sync now to update connected copies.'}
-              </Typography>
+              </Box>}
               <BackupActivity operation={storageOperation} onStop={cancelStorageOperation} />
               {actionError && !storageOperation.error && !storageOperation.cancelled && (
                 <Alert severity="warning">
@@ -261,7 +258,16 @@ export function BackupSettingsView({
               </Stack>
             </Alert>
           )}
-          {!checking && storageConfig.backups.length > 0 && (
+          {!checking && !pending && storageConfig.backups.length > 0 && (
+            <Typography variant="body2" color="text.secondary">
+              {automaticBackups
+                ? storageOperation.syncOutcome
+                  ? 'Peacock retries while open. You can also try now.'
+                  : 'Peacock syncs automatically while open.'
+                : 'Automatic sync is off. Sync manually after changes.'}
+            </Typography>
+          )}
+          {!checking && !pending && storageConfig.backups.length > 0 && (
             <Box>
               <Button
                 variant="contained"
@@ -286,12 +292,12 @@ export function BackupSettingsView({
       <Box
         sx={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 260px), 1fr))',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))',
           gap: 2,
         }}
       >
         {backups.map((provider) => {
-          const status = backupStatus(provider);
+          const status = backupStatus(provider, automaticBackups);
           const label = backupLocationLabel(provider.target);
           const validTime = Date.parse(provider.lastSuccessfulSyncAt ?? '');
           return (
@@ -322,7 +328,7 @@ export function BackupSettingsView({
                 color={status.color}
                 variant="outlined"
                 size="small"
-                sx={{ my: 1.5, alignSelf: 'flex-start', maxWidth: '100%', color: 'text.primary' }}
+                sx={{ my: 1.5, alignSelf: 'flex-start', maxWidth: '100%', color: 'text.primary', height: 'auto', minHeight: 24, '& .MuiChip-label': { whiteSpace: 'normal' } }}
               />
               {status.color === 'warning' && (
                 <Typography variant="body2">{status.description}</Typography>
@@ -358,11 +364,12 @@ export function BackupSettingsView({
         })}
         {!backups.length && (
           <Typography color="text.secondary" sx={{ gridColumn: '1 / -1' }}>
-            No extra copy is connected yet. Choose where to keep your first backup below.
+            {pending ? 'No extra copy is ready yet.' : 'Choose where to keep your first copy below.'}
           </Typography>
         )}
       </Box>
 
+      {preferences}
       {!sharedBackupRules && (
       <Paper variant="outlined" sx={{ p: { xs: 2, sm: 3 }, my: 3, borderRadius: 3 }}>
         <Typography component="h2" variant="h5" fontWeight={700} sx={{ mb: 1 }}>
@@ -391,11 +398,6 @@ export function BackupSettingsView({
             Use another provider
           </Button>
         </Stack>
-        {hasLocal && (
-          <Typography variant="body2" color="text.secondary" sx={{ mt: 2 }}>
-            This device is already connected to your wallet.
-          </Typography>
-        )}
       </Paper>
       )}
 

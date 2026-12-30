@@ -4,7 +4,7 @@ import { WALLET_ACTIVITY_COMMITTED_EVENT } from './walletBalanceEvents'
 import { InactiveWalletLocationError, requireActiveLocation } from './walletLocationError'
 import { authenticatedWalletProfile } from './authenticatedWalletProfile'
 import { reviewFundedPermissionChanges } from './permissionFeeConsent'
-import { DEVICE_BACKUP_PREFERENCES_KEY, loadDeviceBackupPreferences, saveDeviceBackupPreferences, resolveBackupPreferences, reconcileBackupPreferences, missingPreferredBackups, type DeviceBackupPreferences, type ResolvedBackupPreferences } from './walletStoragePreferences'
+import { automaticBackupPlan, DEVICE_BACKUP_PREFERENCES_KEY, loadDeviceBackupPreferences, saveDeviceBackupPreferences, resolveBackupPreferences, reconcileBackupPreferences, missingPreferredBackups, type DeviceBackupPreferences, type ResolvedBackupPreferences } from './walletStoragePreferences'
 import { invoke } from '@tauri-apps/api/core'
 import { PortabilityError, type ArchiveSource } from './walletPortability'
 import { runPortabilityWorker } from './walletPortabilityClient'
@@ -13,7 +13,7 @@ import { commitArchiveActivation, recoverArchiveActivation } from './walletPorta
 import { loadProfileWalletStorageConfig, walletProfileStorage } from './walletStorageProfiles'
 import { resolveLocalWalletDatabase } from './walletStorageLocal'
 import { prepareWalletBackupSetup, validateWalletStorageCapabilities } from './walletStorageSetup'
-import { yieldWalletStorageTask } from './walletStorageScheduling'
+import { scheduleWalletBackups, yieldWalletStorageTask } from './walletStorageScheduling'
 import {
   addBackupTarget,
   clearPendingWalletStorageOperation,
@@ -41,7 +41,7 @@ import {
   type WalletStorageProviderStatus
 } from './walletStorageRuntime'
 import { WalletBackupStorageClient, WalletStorageProviderError, walletStorageFailureDetails, walletStorageTransferMessage, type WalletStorageFailure } from './walletStorageRpc'
-import { WalletStorageConnections, WalletBackupStorageManager } from './walletStorageConnections'
+import { IncompleteBackupSync, WalletStorageConnections, WalletBackupStorageManager } from './walletStorageConnections'
 import { updateSyncDisplayProgress, type StorageSyncDisplayProgress } from './walletStorageProgress'
 import {
   runWalletStorageBenchmark,
@@ -105,6 +105,7 @@ import { listen } from '@tauri-apps/api/event'
 import type { ActivePromptSummary, WalletBridgeInspector } from './onWalletReady'
 import {
   createWalletTelemetryConfig,
+  describeDiagnosticError,
   reportDiagnosticError,
   reportDiagnosticEvent
 } from './diagnostics'
@@ -181,6 +182,7 @@ export interface WalletStorageOperationState {
   busy: boolean
   automatic?: boolean
   providerFailure?: WalletStorageFailure
+  syncOutcome?: { saved: number; total: number; primaryUnavailable: boolean }
   kind?: WalletStorageOperationKind | 'sync-backups' | 'remove-backup' | 'local-benchmark' | 'cancel-setup' | 'portable-data'
   error?: string
   cancelled?: boolean
@@ -1092,12 +1094,15 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
   const [storageConfig, setStorageConfig] = useState<NetworkWalletStorageConfig>(() =>
     loadWalletStorageConfig(localStorage, storageNetwork, DEFAULT_STORAGE_URL, createLocalStorageIdentityKey)
   )
+  // React may not have rendered the new revision when a queued operation starts.
+  // Keep its journal and every successful timestamp bound to the same profile.
+  const storageConfigRef = useRef(storageConfig)
   const deviceBackupPreferences = useMemo(() => loadDeviceBackupPreferences(localStorage, storageNetwork), [storageNetwork])
   const backupPreferences = useMemo(() => resolveBackupPreferences(storageConfig, deviceBackupPreferences), [storageConfig, deviceBackupPreferences])
   const [storageProviders, setStorageProviders] = useState<WalletStorageProviderStatus[]>([])
   const [storageOperation, setStorageOperation] = useState<WalletStorageOperationState>({ busy: false, progress: [] })
   const [storageBenchmark, setStorageBenchmark] = useState<WalletStorageBenchmarkResult>()
-  const storageScopeRef = useRef<{ identityKey: string; network: WalletStorageNetwork }>()
+  const storageScopeRef = useRef<{ identityKey: string; network: WalletStorageNetwork; connections: WalletStorageConnections }>()
   const storageProfileChangingRef = useRef(false)
   const storageOperationDoneRef = useRef<Promise<void>>(Promise.resolve())
   const storageOperationRef = useRef(false)
@@ -1127,6 +1132,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
       scope ? walletProfileStorage(localStorage, scope.identityKey) : localStorage,
       scope?.network ?? storageNetwork, next
     )
+    storageConfigRef.current = persisted
     setStorageConfig(persisted)
     return persisted
   }, [storageNetwork])
@@ -1138,6 +1144,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
       selectedStorageUrl || DEFAULT_STORAGE_URL,
       createLocalStorageIdentityKey
     )
+    storageConfigRef.current = next
     setStorageConfig(next)
     storageProviderErrorsRef.current = new Map()
     setStorageProviders([])
@@ -1341,18 +1348,38 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
     } catch (error: any) {
       const cancelled = error instanceof WalletStorageOperationCancelledError || (error instanceof PortabilityError && error.code === 'cancelled')
       const message = error?.message || String(error)
+      const result = error instanceof IncompleteBackupSync ? error.result : undefined
+      const cause = result?.errors.values().next().value ?? error
       setStorageOperation(previous => ({
         ...previous,
         busy: false,
         cancelled,
         cancelRequested: false,
         completedAt: Date.now(),
-        providerFailure: error instanceof WalletStorageProviderError
-          ? walletStorageFailureDetails(error)
+        syncOutcome: result && {
+          saved: result.synced.length,
+          total: result.synced.length + result.errors.size + result.deferred.length,
+          primaryUnavailable: result.phase === 'primary'
+        },
+        providerFailure: cause instanceof WalletStorageProviderError
+          ? walletStorageFailureDetails(cause)
           : undefined,
         error: cancelled ? undefined : message
       }))
-      if (!cancelled) {
+      if (result) {
+        // No new failure on a cooldown-only pass. Never report provider names, URLs or raw errors.
+        if (result.errors.size) reportDiagnosticEvent('wallet.storage.operation_failed', {
+          surface: 'wallet-storage',
+          severity: 'error',
+          context: {
+            operation: kind, automatic, phase: result.phase,
+            savedCount: result.synced.length, failedCount: result.errors.size, deferredCount: result.deferred.length,
+            failureClass: cause instanceof WalletStorageProviderError && cause.referenceMismatch
+              ? 'reference-mismatch' : describeDiagnosticError(cause).failureClass,
+            targetKind: result.phase === 'primary' ? 'primary' : result.errors.keys().next().value?.startsWith('remote:') ? 'remote' : 'local'
+          }
+        })
+      } else if (!cancelled) {
         reportDiagnosticError('wallet.storage.operation_failed', error, {
           surface: 'wallet-storage',
           context: { operation: kind }
@@ -1434,7 +1461,6 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
       newManagers.storageManager = storageManager
 
       const providerErrors = new Map<string, string>()
-      storageProviderErrorsRef.current = providerErrors
       let observedLocalStorageIdentityKey: string | undefined
 
       // The configured primary is fail-closed: it must be reachable before the
@@ -1495,9 +1521,10 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
         } catch (error: any) {
           const message = error?.message || String(error)
           providerErrors.set(walletStorageTargetId(target), message)
+          newManagers.storageConnections.delayBackup(target)
           reportDiagnosticError('wallet.storage.backup_unavailable', error, {
             surface: 'wallet-storage',
-            context: { target: walletStorageTargetId(target) }
+            context: { targetKind: target.kind }
           })
         }
       }
@@ -1539,7 +1566,6 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
           localStorageIdentityKey: observedLocalStorageIdentityKey
         })
       }
-      refreshStorageProviders(storageManager, reconciledConfig, providerErrors)
 
       if (reconciledConfig.primary.kind === 'remote') {
         storageConnectionWarmerRef.current = createStorageConnectionWarmer(reconciledConfig.primary.url, {
@@ -1690,7 +1716,10 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
       (window as any).permissionsManager = permissionsManager;
       newManagers.permissionsManager = permissionsManager;
 
-      storageScopeRef.current = { identityKey: keyDeriver.identityKey, network: chain }
+      storageScopeRef.current = { identityKey: keyDeriver.identityKey, network: chain, connections: newManagers.storageConnections }
+      storageProviderErrorsRef.current = providerErrors
+      refreshStorageProviders(storageManager, reconciledConfig, providerErrors)
+      storageConfigRef.current = reconciledConfig
       setStorageConfig(reconciledConfig)
       setStorageOperation({ busy: false, progress: [] })
       setManagers(m => ({ ...m, ...newManagers }));
@@ -1727,16 +1756,20 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
 
   const addBackupStorage = useCallback(async (
     target: WalletStorageTarget,
-    progress?: (message: string) => void
+    progress?: (message: string) => void,
+    automatic = false
   ): Promise<void> => runStorageOperation('add-backup', async report => {
+    const storageConfig = storageConfigRef.current
     const normalizedTarget = normalizeWalletStorageTarget(target)
     if (backupPreferences.mode === 'device' && !deviceBackupPreferences.backups.some(target => walletStorageTargetsEqual(target, normalizedTarget))) throw new Error('Edit device defaults or choose independent profile settings before adding this location')
     // Validate before writing the recovery marker.
     addBackupTarget(storageConfig, normalizedTarget)
     const connections = managers.storageConnections
-    const storageManager = connections?.manager
     const wallet = managers.wallet
-    if (!storageManager || !wallet || !connections) throw new Error('Wallet storage is not ready')
+    if (!wallet || !connections || storageScopeRef.current?.connections !== connections ||
+      storageScopeRef.current.network !== selectedNetwork) {
+      throw new Error('Wallet storage is not ready')
+    }
 
     const interruptedAdd = isMatchingPendingWalletStorageOperation(
       storageConfig,
@@ -1774,7 +1807,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
       refreshStorageProviders(connections.manager, finalConfig)
       reportDiagnosticEvent('wallet.storage.backup_added', {
         surface: 'wallet-storage',
-        context: { target: walletStorageTargetId(normalizedTarget) }
+        context: { targetKind: normalizedTarget.kind }
       })
       report('Backup attached and synchronized.')
     } catch (error: any) {
@@ -1782,6 +1815,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
         refreshStorageProviders(connections.manager, pendingConfig)
         throw error
       }
+      connections.delayBackup(normalizedTarget)
       storageProviderErrorsRef.current.set(
         walletStorageTargetId(normalizedTarget),
         error?.message || String(error)
@@ -1789,7 +1823,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
       refreshStorageProviders(connections.manager, pendingConfig)
       throw error
     }
-  }, progress), [
+  }, progress, automatic), [
     backupPreferences.mode,
     deviceBackupPreferences,
     createWalletStorageProvider,
@@ -1799,64 +1833,51 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
     runStorageOperation,
     saveStorageConfig,
     selectedNetwork,
-    storageConfig,
     throwIfStorageOperationCancelled
   ])
 
   const syncBackupStorage = useCallback(async (
     progress?: (message: string) => void,
-    options?: { automatic?: boolean }
+    options?: { automatic?: boolean; online?: boolean }
   ): Promise<void> => runStorageOperation('sync-backups', async report => {
     const connections = managers.storageConnections
-    const storageManager = connections?.manager
     const wallet = managers.wallet
-    if (!storageManager || !wallet || !connections) throw new Error('Wallet storage is not ready')
-    if (storageConfig.pendingOperation) {
+    if (!wallet || !connections || storageScopeRef.current?.connections !== connections ||
+      storageScopeRef.current.network !== selectedNetwork) {
+      throw new Error('Wallet storage is not ready')
+    }
+    const storageConfig = storageConfigRef.current
+    if (storageConfig.pendingOperation?.kind === 'set-primary') {
       throw new Error('Restart the wallet to recover the interrupted storage operation before syncing')
     }
     if (storageConfig.backups.length === 0) throw new Error('No backup storage providers are configured')
 
-    // Retry providers that were unavailable during wallet startup. This makes
-    // both the manual sync button and the online/periodic retry path self-healing
-    // without requiring a restart.
-    for (const target of storageConfig.backups) {
-      throwIfStorageOperationCancelled()
-      if (findStoreForTarget(connections.manager.getStores(), target)) continue
-      try {
-        report(`Reconnecting ${walletStorageTargetId(target)}...`)
+    const result = await connections.sync(storageConfig, report, {
+      automatic: options?.automatic && !options.online,
+      checkCancelled: throwIfStorageOperationCancelled,
+      reconnect: async target => {
+        report('Reconnecting to a backup location…')
         const attached = await createWalletStorageProvider(
-          wallet,
-          target,
-          selectedNetwork,
-          storageConfig.localStorageIdentityKey,
+          wallet, target, selectedNetwork, storageConfig.localStorageIdentityKey,
           createWalletTelemetryConfig(), target.kind === 'local'
         )
-        await connections.attach(target, attached.provider, storageConfig, report, true)
-        storageProviderErrorsRef.current.delete(walletStorageTargetId(target))
-      } catch (error: any) {
-        storageProviderErrorsRef.current.set(
-          walletStorageTargetId(target),
-          error?.message || String(error)
-        )
+        return attached.provider
       }
-    }
-
-    const result = await connections.sync(storageConfig, report)
+    })
     throwIfStorageOperationCancelled()
+    const primaryId = walletStorageTargetId(storageConfig.primary)
+    if (result.phase === 'primary') storageProviderErrorsRef.current.set(primaryId, 'Could not verify the main location.')
+    else storageProviderErrorsRef.current.delete(primaryId)
     for (const target of result.synced) storageProviderErrorsRef.current.delete(walletStorageTargetId(target))
     for (const [id, error] of result.errors) storageProviderErrorsRef.current.set(id, error.message)
-    const attachedTargets = result.synced
-    const next = saveStorageConfig(markWalletStorageSynced(storageConfig, attachedTargets))
+    const next = result.synced.length
+      ? saveStorageConfig(markWalletStorageSynced(storageConfig, result.synced))
+      : storageConfig
     refreshStorageProviders(connections.manager, next)
-    const unavailable = storageConfig.backups.filter(target =>
-      !attachedTargets.some(synced => walletStorageTargetsEqual(synced, target))
-    )
-    if (unavailable.length > 0) {
-      throw new Error(`${unavailable.length} backup${unavailable.length === 1 ? '' : 's'} could not finish. Other available copies were saved.`)
-    }
+    if (result.errors.size || result.deferred.length) throw new IncompleteBackupSync(result)
     reportDiagnosticEvent('wallet.storage.backups_synced', {
       surface: 'wallet-storage',
-      context: { backupCount: attachedTargets.length }
+      context: { backupCount: result.synced.length, automatic: Boolean(options?.automatic) }
     })
   }, progress, options?.automatic), [
     createWalletStorageProvider,
@@ -1866,7 +1887,6 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
     runStorageOperation,
     saveStorageConfig,
     selectedNetwork,
-    storageConfig,
     throwIfStorageOperationCancelled
   ])
 
@@ -2084,7 +2104,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
       : undefined
     reportDiagnosticEvent('wallet.storage.primary_changed', {
       surface: 'wallet-storage',
-      context: { target: walletStorageTargetId(normalizedTarget) }
+      context: { targetKind: normalizedTarget.kind }
     })
     report('Primary storage changed successfully.')
   }, progress), [
@@ -2124,7 +2144,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
         report(`Final synchronization failed; disconnecting the retained backup anyway: ${message}`)
         reportDiagnosticError('wallet.storage.backup_disconnect_sync_failed', error, {
           surface: 'wallet-storage',
-          context: { target: walletStorageTargetId(normalizedTarget) }
+          context: { targetKind: normalizedTarget.kind }
         })
       }
     }
@@ -2135,7 +2155,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
     refreshStorageProviders(storageManager, next)
     reportDiagnosticEvent('wallet.storage.backup_removed', {
       surface: 'wallet-storage',
-      context: { target: walletStorageTargetId(normalizedTarget) }
+      context: { targetKind: normalizedTarget.kind }
     })
 
     // The pinned Wallet Toolbox has no provider-detach API. Reload immediately after
@@ -2183,50 +2203,37 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
     const missing = missingPreferredBackups(storageConfig, backupPreferences)[0]
     if (missing) await addBackupStorage(missing)
   }, [addBackupStorage, backupPreferences, storageConfig])
-  const setUpPreferredBackupRef = useRef(setUpPreferredBackup)
-  useEffect(() => { setUpPreferredBackupRef.current = setUpPreferredBackup }, [setUpPreferredBackup])
-
-  const syncBackupStorageRef = useRef(syncBackupStorage)
-  useEffect(() => {
-    syncBackupStorageRef.current = syncBackupStorage
-  }, [syncBackupStorage])
-
-  useEffect(() => {
-    const missing = missingPreferredBackups(storageConfig, backupPreferences).length > 0
-    if (!managers.storageConnections || !backupPreferences.automatic || (!missing && storageConfig.backups.length === 0) || storageConfig.pendingOperation) {
-      return undefined
+  const automaticSync = useCallback(async (online: boolean) => {
+    const connections = managers.storageConnections
+    if (!connections || storageScopeRef.current?.connections !== connections || storageProfileChangingRef.current ||
+      storageOperationRef.current) return
+    const { sync, setup } = automaticBackupPlan(storageConfigRef.current, backupPreferences,
+      target => online || connections.backupDue(target))
+    // Existing copies continue while a new destination is offline or awaits
+    // an explicit resume. A primary change still blocks every sync.
+    if (sync) {
+      try {
+        await syncBackupStorage(undefined, { automatic: true, online })
+      } catch (error) {
+        if (!(error instanceof IncompleteBackupSync) || !setup || error.result.phase === 'primary') throw error
+      }
     }
-    const retry = () => {
-      if (storageOperationRef.current) return
-      const operation = missing ? setUpPreferredBackupRef.current() : syncBackupStorageRef.current(undefined, { automatic: true })
-      void operation.catch(() => {
-        // The operation already records bounded diagnostics and provider status.
+    if (setup && !storageProfileChangingRef.current && storageScopeRef.current?.connections === connections) {
+      await addBackupStorage(setup, undefined, true)
+    }
+  }, [addBackupStorage, backupPreferences, managers.storageConnections, syncBackupStorage])
+  const automaticSyncRef = useRef(automaticSync)
+  useEffect(() => { automaticSyncRef.current = automaticSync }, [automaticSync])
+
+  const changingPrimary = storageConfig.pendingOperation?.kind === 'set-primary'
+  useEffect(() => {
+    const connections = managers.storageConnections
+    if (!connections || !backupPreferences.automatic || changingPrimary) return undefined
+    return scheduleWalletBackups(WALLET_ACTIVITY_COMMITTED_EVENT, () => storageOperationDoneRef.current,
+      async online => {
+        if (storageScopeRef.current?.connections === connections) await automaticSyncRef.current(online)
       })
-    }
-    let active = true
-    let activityTimer: number | undefined
-    const onCommittedActivity = () => {
-      window.clearTimeout(activityTimer)
-      activityTimer = window.setTimeout(() => {
-        void storageOperationDoneRef.current.then(() => {
-          if (active && !storageProfileChangingRef.current) retry()
-        })
-      }, 1_000)
-    }
-    const initialRetry = window.setTimeout(retry, 0)
-    const interval = window.setInterval(retry, 5 * 60 * 1000)
-    window.addEventListener('online', retry)
-    window.addEventListener(WALLET_ACTIVITY_COMMITTED_EVENT, onCommittedActivity)
-    return () => {
-      active = false
-      window.clearTimeout(activityTimer)
-      window.clearTimeout(initialRetry)
-      window.clearInterval(interval)
-      window.removeEventListener('online', retry)
-      window.removeEventListener(WALLET_ACTIVITY_COMMITTED_EVENT, onCommittedActivity)
-    }
-  }, [managers.storageConnections, storageConfig.backups.length, storageConfig.pendingOperation, backupPreferences.mode, backupPreferences.automatic, deviceBackupPreferences])
-
+  }, [managers.storageConnections, storageConfig.backups.length, changingPrimary, backupPreferences.automatic])
 
   // Load snapshot function
   const loadWalletSnapshot = useCallback(async (walletManager: SimpleWalletManager) => {
@@ -3051,7 +3058,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
     backupPreferences,
     saveBackupPreferences,
     setUpPreferredBackup,
-    walletDataIdentity: storageScopeRef.current?.identityKey,
+    walletDataIdentity: managers.storageConnections?.identityKey,
     getArchiveSource,
     mergeWalletArchive,
     activateWalletArchive,

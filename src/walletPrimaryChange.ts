@@ -3,7 +3,6 @@ import {
   beginWalletStorageOperation,
   clearPendingWalletStorageOperation,
   makePrimaryTarget,
-  markWalletStorageSynced,
   walletStorageTargetId,
   type NetworkWalletStorageConfig,
   type WalletStorageTarget,
@@ -129,7 +128,7 @@ async function finishLegacyCopy(
   if (observed.selected !== oldKey) throw new Error(mismatch);
   await requireLegacy(identity, store);
   const auth = { identityKey: identity, userId: store.userId };
-  if (!(await store.provider.compareAndSetActive?.(auth, oldKey, newKey)))
+  if ((await store.provider.compareAndSetActive?.(auth, oldKey, newKey)) !== true)
     throw new Error(mismatch);
 }
 
@@ -163,7 +162,8 @@ export async function changePrimary(
   // Toolbox completes its own handoff. Conditional repair is for interrupted recovery only.
   await verify(identity, stores, newKey);
   const next = makePrimaryTarget(journal, target);
-  return markWalletStorageSynced(clearPendingWalletStorageOperation(next), next.backups);
+  // Selection verifies the writer, not a fresh copy at every other location.
+  return clearPendingWalletStorageOperation(next);
 }
 
 /** An interrupted switch must include the original target. No ordinary login
