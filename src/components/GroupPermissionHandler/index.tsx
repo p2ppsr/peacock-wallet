@@ -28,7 +28,7 @@ import BasketChip from '../BasketChip'
 import CounterpartyChip from '../CounterpartyChip'
 import { ExchangeRateContext } from '../AmountDisplay/ExchangeRateContextProvider'
 import type { GroupedPermissions } from '@bsv/wallet-toolbox-client'
-import { exactSats, limitText, limitUnit, reviewLimit, type LimitDraft } from '../../utils/walletAmount'
+import { guardAmountPaste, exactSats, limitText, limitUnit, reviewLimit, type AmountDraft } from '../../utils/walletAmount'
 
 // Local type definitions for group permissions
 type ProtocolPermission = {
@@ -83,7 +83,7 @@ const GroupPermissionHandler = () => {
   const [checkedBasketKeys, setCheckedBasketKeys] = useState<Set<string>>(new Set())
   const [checkedCertificateKeys, setCheckedCertificateKeys] = useState<Set<string>>(new Set())
   const [spendingEnabled, setSpendingEnabled] = useState<boolean>(false)
-  const [draft, setDraft] = useState<LimitDraft | null>(null)
+  const [draft, setDraft] = useState<AmountDraft | null>(null)
   const limit = reviewLimit(draft ?? {
     key: unit.key, text: limitText(spendingAuthorization?.amount, unit, rates)
   }, unit)
@@ -401,6 +401,7 @@ const GroupPermissionHandler = () => {
                   type="text"
                   value={limit.text}
                   disabled={isGranting}
+                  onPaste={guardAmountPaste(unit.key, setDraft)}
                   onChange={event => setDraft({ key: unit.key, text: event.target.value })}
                   fullWidth
                   inputProps={{

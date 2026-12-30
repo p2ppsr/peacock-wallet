@@ -8,11 +8,25 @@ export const validSats = (n: unknown): n is number =>
 
 export const decimalMark = new Intl.NumberFormat().formatToParts(1.1).find(part => part.type === 'decimal')?.value ?? '.'
 
+export type AmountDraft = { key: string; text: string; error?: string }
+const lineBreak = /[\r\n\u2028\u2029]/
+const oneAmount = 'Paste one amount on a single line.'
+
+// Single-line inputs can strip newlines before onChange, turning two values into one.
+export function guardAmountPaste(key: string, update: (next: AmountDraft) => void) {
+  return (event: { clipboardData: Pick<DataTransfer, 'getData'>, preventDefault(): void }) => {
+    if (!lineBreak.test(event.clipboardData.getData('text/plain'))) return
+    event.preventDefault()
+    update({ key, text: '', error: oneAmount })
+  }
+}
+
 /** Read the entire string. Numeric browser inputs can silently remove punctuation before onChange. */
 export function parsePaymentAmount(input: string, currency: string, mark = decimalMark): PaymentAmount {
   const text = input.trim()
   const code = currency.toUpperCase()
   const invalid = (error: string) => ({ value: 0, error })
+  if (lineBreak.test(input)) return invalid(oneAmount)
   if (!text) return { value: 0, satoshis: 0 }
   if (code !== 'SATS' && code !== 'BSV' && !isSupportedFiatCurrency(code)) return invalid('Choose a supported currency.')
   if (text.length > 40) return invalid('The amount is too large.')
@@ -76,7 +90,6 @@ export function exactSats(n: number, test: boolean) {
 }
 
 type Unit = ReturnType<typeof walletUnit>
-export type LimitDraft = { key: string; text: string }
 
 /** Invert the quote for an existing cap without increasing or rounding away its value. */
 export function limitText(sats: unknown, unit: Unit, rates: WalletRates) {
@@ -98,8 +111,9 @@ export function limitText(sats: unknown, unit: Unit, rates: WalletRates) {
   return unit.parse(text).satoshis === sats ? text : ''
 }
 
-export function reviewLimit(draft: LimitDraft, unit: Unit, previous?: number) {
+export function reviewLimit(draft: AmountDraft, unit: Unit, previous?: number) {
   if (draft.key !== unit.key) return { text: '', error: 'The currency or rate changed. Enter the limit again.' }
+  if (draft.error) return { text: '', error: draft.error }
   const parsed = unit.parse(draft.text)
   const sats = parsed.satoshis
   if (!validSats(sats)) return { text: draft.text, error: parsed.error ?? 'Enter a positive monthly limit.' }

@@ -45,7 +45,7 @@ import AmountDisplay from '../../../components/AmountDisplay'
 import { isSupportedFiatCurrency } from '../../../utils/currency'
 import type { WalletChain } from '../../../config'
 import { showSatoshiShopFundingModal, showSatoshiShopPendingTransactionsModal } from '../../Shop/shopModal'
-import { walletUnit, exactSats, validSats } from '../../../utils/walletAmount'
+import { guardAmountPaste, walletUnit, exactSats, validSats, type AmountDraft } from '../../../utils/walletAmount'
 import {
   receiveOnlyWallet,
   receivePayment,
@@ -131,7 +131,7 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, amount
   }, [senderIdentity, chain, savedRevision])
 
   const unit = walletUnit(selectedCurrency, rates, chain === 'ttn')
-  const [draft, setDraft] = useState(() => ({
+  const [draft, setDraft] = useState<AmountDraft>(() => ({
     text: validSats(amountToReturn) ? String(amountToReturn) : '', key: unit.key
   }))
   const stale = draft.key === 'expired' || (!!draft.text && draft.key !== unit.key)
@@ -141,7 +141,7 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, amount
   const amountInput = stale ? '' : draft.text
   const parsed = unit.parse(amountInput)
   const amount = parsed.satoshis ?? 0
-  const amountError = stale ? 'The rate changed. Enter the amount again.' : parsed.error
+  const amountError = stale ? 'The rate changed. Enter the amount again.' : draft.error || parsed.error
   const shortKey = (value: string) => value.length > 16 ? `${value.slice(0, 8)}…${value.slice(-6)}` : value
   const formatAmount = (value: number) => exactSats(value, chain === 'ttn')
 
@@ -472,6 +472,7 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, amount
             label={`Amount (${unit.label})`}
             variant="outlined"
             value={amountInput}
+            onPaste={guardAmountPaste(unit.key, setDraft)}
             onChange={event => { setSendError(null); setDraft({ text: event.target.value, key: unit.key }) }}
             error={Boolean(amountError)}
             helperText={amountError || (!unit.available ? 'Rates unavailable. Choose sats to continue.' :

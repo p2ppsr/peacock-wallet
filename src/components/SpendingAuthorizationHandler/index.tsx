@@ -1,3 +1,4 @@
+import { spendingLimitAction } from '../../spendingLimitRequest'
 import { toast } from 'react-toastify'
 import { currentFeeDecision, PermissionFeeCancelled, verifySavedLimit } from '../../permissionFeeConsent'
 import { notifyWalletBalanceUpdated } from '../../walletBalanceEvents'
@@ -32,8 +33,9 @@ const SpendingAuthorizationHandler: React.FC = () => {
   const test = environment?.chain === 'ttn'
   const [showLineItems, setShowLineItems] = useState(false)
   const currentPerm = spendingRequests[0]
-  const isSpendingLimitIncrease = currentPerm?.description === 'Increase spending limit'
-  const isCreateSpendingLimit = currentPerm?.description === 'Create a spending limit'
+  const edit = spendingLimitAction(managers.permissionsManager, currentPerm)
+  const isSpendingLimitIncrease = edit === 'increase'
+  const isCreateSpendingLimit = edit === 'create'
   const fromEditor = isSpendingLimitIncrease || isCreateSpendingLimit
   const unit = limitUnit(String(settings?.currency ?? ''), rates, test)
   const [entry, setEntry] = useState<{ id: string; key: string }>()

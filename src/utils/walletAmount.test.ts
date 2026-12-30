@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { parsePaymentAmount, limitUnit, walletUnit, validSats, limitText, reviewLimit } from './walletAmount'
+import { describe, expect, it, vi } from 'vitest'
+import { guardAmountPaste, parsePaymentAmount, limitUnit, walletUnit, validSats, limitText, reviewLimit } from './walletAmount'
 
 describe('payment amount parsing', () => {
   it.each(['-100', '+100', '1e3', '0x10', '1.2.3', '1,2', '100oops', 'NaN', 'Infinity'])('rejects %s instead of sending a different amount', input => {
@@ -69,5 +69,27 @@ describe('monthly spending review', () => {
       expect(validSats(amount)).toBe(false)
       expect(limitText(amount, sats, rates)).toBe('')
     }
+  })
+})
+
+describe('single-line amount fields', () => {
+  it.each(['1\n25', '1\r25', '1\r\n250', '1\u202825', '1\u202925', '19\n'])(
+    'blocks %j before browser normalization and removes the previous amount',
+    text => {
+      const preventDefault = vi.fn()
+      const unit = walletUnit('SATS', { satoshisPerUSD: 0, fiatPerUSD: {} }, false)
+      let draft = { key: unit.key, text: '19' }
+      guardAmountPaste(unit.key, next => { draft = next })({ preventDefault, clipboardData: { getData: () => text } })
+      expect(preventDefault).toHaveBeenCalledOnce()
+      expect(draft.text).toBe('')
+      expect(reviewLimit(draft, unit, 25)).toEqual({ text: '', error: 'Paste one amount on a single line.' })
+      expect(unit.parse(text).satoshis).toBeUndefined()
+    }
+  )
+  it('allows single-line input to use normal selection and amount validation', () => {
+    const preventDefault = vi.fn(), clear = vi.fn()
+    guardAmountPaste('sats', clear)({ preventDefault, clipboardData: { getData: () => '29' } })
+    expect(preventDefault).not.toHaveBeenCalled()
+    expect(clear).not.toHaveBeenCalled()
   })
 })

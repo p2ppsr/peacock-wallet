@@ -1,3 +1,4 @@
+import { requestSpendingLimit } from '../spendingLimitRequest'
 import { currentFeeDecision, PermissionFeeCancelled, verifySavedLimit } from '../permissionFeeConsent';
 import {
   Dialog, DialogTitle, DialogContent, DialogContentText,
@@ -11,7 +12,7 @@ import { WalletContext } from '../WalletContext';
 import { PermissionToken } from '@bsv/wallet-toolbox-client';
 // NOTE: rely on the same exchange-rate provider used by AmountDisplay
 import { ExchangeRateContext } from './AmountDisplay/ExchangeRateContextProvider';
-import { exactSats, limitUnit, reviewLimit, validSats, type LimitDraft } from '../utils/walletAmount'
+import { guardAmountPaste, exactSats, limitUnit, reviewLimit, validSats, type AmountDraft } from '../utils/walletAmount'
 import AppLogo from './AppLogo';
 import { permissionActionColors } from './Theme'
 
@@ -41,7 +42,7 @@ export const SpendingAuthorizationList: FC<Props> = ({
   const [authorizedAmount, setAuthorizedAmount] = useState(0);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [busy, setBusy] = useState<{ revoke?: boolean; list?: boolean; create?: boolean; renewLimit?: boolean }>({ list: true });
-  const [draft, setDraft] = useState<LimitDraft | null>(null)
+  const [draft, setDraft] = useState<AmountDraft | null>(null)
   const test = environment?.chain === 'ttn'
   const cacheKey = JSON.stringify([app, test, activeProfile?.id, activeProfile?.identityKey])
   const unit = limitUnit(String(settings?.currency ?? ''), rates, test)
@@ -201,11 +202,7 @@ export const SpendingAuthorizationList: FC<Props> = ({
           return
         }
       }
-      await manager.ensureSpendingAuthorization({
-        originator: app, satoshis: amount,
-        reason: authorization && !lowering ? 'Increase spending limit' : 'Create a spending limit',
-        seekPermission: true
-      })
+      await requestSpendingLimit(manager, app, amount, authorization && !lowering ? 'increase' : 'create')
       const saved = await readBackLimit(amount)
       if (!saved) toast.warning('The new limit could not be confirmed. Check Manage App before trying again.')
       setDraft(null)
@@ -324,6 +321,7 @@ export const SpendingAuthorizationList: FC<Props> = ({
         type="text"
         label={`Monthly limit (${unit.label})`}
         value={review?.text ?? ''}
+        onPaste={guardAmountPaste(scope, setDraft)}
         onChange={event => setDraft({ text: event.target.value, key: scope })}
         inputProps={{ inputMode: unit.numeric ? 'numeric' : 'decimal' }}
         disabled={busy.create || busy.renewLimit || busy.revoke}
