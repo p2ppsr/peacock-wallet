@@ -1,3 +1,4 @@
+import { validSats } from './utils/walletAmount'
 import { normalizeBridgeOriginatorValue } from './walletBridgeOrigin'
 import type { PermissionToken, WalletPermissionsManager } from '@bsv/wallet-toolbox-client'
 
@@ -48,6 +49,7 @@ export function reviewFundedPermissionChanges(manager: WalletPermissionsManager,
   const grant = manager.grantPermission.bind(manager)
   manager.grantPermission = async args => {
     const options = { ...args }
+    if (options.amount !== undefined && !validSats(options.amount)) throw new Error('Invalid monthly spending limit.')
     if (!options.ephemeral) await ask({ manager, action: options.amount === undefined ? 'Save access' : 'Save monthly limit', requestID: options.requestID, amount: options.amount })
     return grant(options)
   }
@@ -55,6 +57,7 @@ export function reviewFundedPermissionChanges(manager: WalletPermissionsManager,
   manager.grantGroupedPermission = async args => {
     const options = structuredClone(args)
     const { protocolPermissions, basketAccess, certificateAccess, spendingAuthorization } = options.granted
+    if (spendingAuthorization && !validSats(spendingAuthorization.amount)) throw new Error('Invalid monthly spending limit.')
     const count = (protocolPermissions?.length ?? 0) + (basketAccess?.length ?? 0) + (certificateAccess?.length ?? 0) + Number(!!spendingAuthorization)
     if (count) {
       await ask({ manager, action: 'Save access', requestID: options.requestID, amount: spendingAuthorization?.amount, count })

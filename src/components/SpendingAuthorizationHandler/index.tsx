@@ -1,44 +1,54 @@
 import { toast } from 'react-toastify'
-import { PermissionFeeCancelled, verifySavedLimit } from '../../permissionFeeConsent'
+import { currentFeeDecision, PermissionFeeCancelled, verifySavedLimit } from '../../permissionFeeConsent'
 import { notifyWalletBalanceUpdated } from '../../walletBalanceEvents'
-import { useRef } from 'react'
-import { useContext, useState, useEffect } from 'react'
+import { useContext, useRef, useState, useLayoutEffect } from 'react'
 import {
   DialogContent,
   Button,
-  Table,
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableRow,
-  Paper,
   Box,
   Stack,
   Typography,
   Tooltip
 } from '@mui/material'
-import { InfoOutlined } from '@mui/icons-material'
-import AmountDisplay from '../AmountDisplay'
+import InfoOutlined from '@mui/icons-material/InfoOutlined'
+import { ExchangeRateContext } from '../AmountDisplay/ExchangeRateContextProvider'
+import { exactSats, limitUnit, validSats, walletUnit } from '../../utils/walletAmount'
 import { permissionActionGrid, permissionButton } from '../PermissionDecisionActions'
 import { permissionActionColors } from '../Theme'
 import CustomDialog from '../CustomDialog'
 import { WalletContext } from '../../WalletContext'
-import { Services } from '@bsv/wallet-toolbox-client'
 import { UserContext } from '../../UserContext'
 import { PermissionHeader, RequestCard, Surface } from '../permissions/PermissionScaffold'
 
-const services = new Services('main')
 
 const SpendingAuthorizationHandler: React.FC = () => {
   const {
-    managers, spendingRequests, advanceSpendingQueue
+    managers, spendingRequests, advanceSpendingQueue, environment, settings
   } = useContext(WalletContext)
 
   const { spendingAuthorizationModalOpen } = useContext(UserContext)
 
-  const [usdPerBsv, setUsdPerBSV] = useState(35)
+  const rates = useContext(ExchangeRateContext)
+  const test = environment?.chain === 'ttn'
   const [showLineItems, setShowLineItems] = useState(false)
+  const currentPerm = spendingRequests[0]
+  const isSpendingLimitIncrease = currentPerm?.description === 'Increase spending limit'
+  const isCreateSpendingLimit = currentPerm?.description === 'Create a spending limit'
+  const fromEditor = isSpendingLimitIncrease || isCreateSpendingLimit
+  const unit = limitUnit(String(settings?.currency ?? ''), rates, test)
+  const [entry, setEntry] = useState<{ id: string; key: string }>()
+  const id = currentPerm?.requestID
+  const expired = fromEditor && (entry?.id !== id || entry.key !== unit.key)
+  useLayoutEffect(() => {
+    setShowLineItems(false)
+    setEntry(id ? { id, key: unit.key } : undefined)
+  }, [id])
+  useLayoutEffect(() => {
+    const pending = currentFeeDecision()
+    if (expired && pending && pending.requestID === id && pending.manager === managers.permissionsManager) {
+      pending.decide(false)
+    }
+  }, [expired, id, managers.permissionsManager])
 
   const handleCancel = () => {
     if (decisionInProgress.current) return
@@ -52,7 +62,8 @@ const SpendingAuthorizationHandler: React.FC = () => {
   const handleGrant = async ({ singular = true, amount }: { singular?: boolean, amount?: number }) => {
     const request = spendingRequests[0]
     const pm = managers.permissionsManager
-    if (!request || !pm || decisionInProgress.current) return
+    if (expired || !request || !pm || decisionInProgress.current || !validSats(request.authorizationAmount)) return
+    if (!singular && !validSats(amount)) return
     decisionInProgress.current = true
     try {
       await pm.grantPermission({ requestID: request.requestID, ephemeral: singular, amount })
@@ -74,58 +85,19 @@ const SpendingAuthorizationHandler: React.FC = () => {
     }
   }
 
-  // Helper function to figure out the upgrade amount (note: consider moving to utils)
-  const determineUpgradeAmount = (previousAmountInSats: any, returnType = 'sats') => {
-    let usdAmount
-    const previousAmountInUsd = previousAmountInSats * (usdPerBsv / 100000000)
-
-    // The supported spending limits are $5, $10, $20, $50
-    if (previousAmountInUsd <= 5) {
-      usdAmount = 5
-    } else if (previousAmountInUsd <= 10) {
-      usdAmount = 10
-    } else if (previousAmountInUsd <= 20) {
-      usdAmount = 20
-    } else {
-      usdAmount = 50
-    }
-
-    if (returnType === 'sats') {
-      return Math.round(usdAmount / (usdPerBsv / 100000000))
-    }
-    return usdAmount
-  }
-
-  useEffect(() => {
-    // Fetch exchange rate when we have spending requests
-    if (spendingRequests.length > 0) {
-      services.getBsvExchangeRate().then(rate => {
-        setUsdPerBSV(rate)
-      })
-    }
-  }, [spendingRequests])
-
   if (spendingRequests.length === 0) {
     return null
   }
 
-  // Get the current permission request
-  const currentPerm = spendingRequests[0]
-
-  // Determine the type of request
-  const isSpendingLimitIncrease = currentPerm.description === 'Increase spending limit'
-  const isCreateSpendingLimit = currentPerm.description === 'Create a spending limit'
-
-  // Determine dialog title
-  const getDialogTitle = () => {
-    if (isSpendingLimitIncrease) {
-      return 'Spending Limit Increase'
-    }
-    if (isCreateSpendingLimit) {
-      return 'Set Spending Limit'
-    }
-    return !currentPerm.renewal ? 'Spending Request' : 'Spending Check-in'
-  }
+  const requested = currentPerm.authorizationAmount
+  const valid = validSats(requested) && !expired
+  const display = expired ? 'The rate or currency changed. Decline and enter the limit again.' :
+    valid ? exactSats(requested, test) : 'Amount unavailable'
+  const usd = walletUnit('USD', rates, false)
+  const suggested = !test && valid && usd.available
+    ? ['5', '10', '20', '50'].map(text => usd.parse(text).satoshis)
+      .find(amount => validSats(amount) && amount >= requested && amount > currentPerm.amountPreviouslyAuthorized)
+    : undefined
 
   return (
     <CustomDialog
@@ -136,59 +108,37 @@ const SpendingAuthorizationHandler: React.FC = () => {
         <Stack spacing={2}>
           <PermissionHeader
             appDomain={currentPerm.originator}
-            contextLine="wants to spend from your wallet"
+            contextLine={fromEditor ? 'Monthly spending permission' : 'wants to spend from your wallet'}
           />
 
-          <RequestCard
-            title={getDialogTitle()}
+          {!fromEditor && <RequestCard
+            title={currentPerm.renewal ? 'Spending check-in' : 'Spending request'}
             body={currentPerm.description || 'The app is asking to spend your funds. Decide if that is expected.'}
-          />
+          />}
 
-          {isSpendingLimitIncrease ? (
+          {fromEditor ? (
             <Surface>
               <Typography variant="subtitle2" sx={{ mb: 1, fontWeight: 700 }}>
-                New monthly limit requested
+                {isSpendingLimitIncrease ? 'New monthly limit' : 'Set a spending limit'}
               </Typography>
-              <Typography variant="h4" sx={{ fontWeight: 800, color: 'secondary.main' }}>
-                <AmountDisplay showFiatAsInteger>
-                  {currentPerm.authorizationAmount}
-                </AmountDisplay>
-                /month
+              <Typography variant="h5" sx={{ fontWeight: 700, overflowWrap: 'anywhere' }}>
+                {display}
               </Typography>
-              <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-                This replaces the previous limit for this app.
-              </Typography>
-            </Surface>
-          ) : isCreateSpendingLimit ? (
-            <Surface>
-              <Typography variant="subtitle2" sx={{ mb: 1, fontWeight: 700 }}>
-                Set a spending limit
-              </Typography>
-              <Typography variant="h4" sx={{ fontWeight: 800, color: 'primary.main' }}>
-                <AmountDisplay showFiatAsInteger>
-                  {currentPerm.authorizationAmount}
-                </AmountDisplay>
-                /month
-              </Typography>
-              <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-                The app can spend up to this amount each month without prompting you.
-              </Typography>
+              {valid && <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+                {isSpendingLimitIncrease ? 'This replaces the previous limit. ' : ''}
+                The app can spend up to this amount each month without asking again.
+              </Typography>}
             </Surface>
           ) : (
             <Surface>
               <Typography variant="subtitle2" sx={{ mb: 1, fontWeight: 700 }}>
                 Requested this time
               </Typography>
-              <Typography variant="h4" sx={{ fontWeight: 800, color: 'secondary.main' }}>
-                <AmountDisplay>
-                  {currentPerm.lineItems.reduce(
-                    (sum, item) => sum + item.satoshis,
-                    0
-                  )}
-                </AmountDisplay>
+              <Typography variant="h5" sx={{ fontWeight: 700, overflowWrap: 'anywhere' }}>
+                {display}
               </Typography>
               <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-                You can approve once or set a higher auto-approve limit below.
+                {valid ? 'Allow once covers only this payment.' : 'Decline this request and check the amount with the app.'}
               </Typography>
               {currentPerm.lineItems.length > 0 && (
                 <>
@@ -209,86 +159,19 @@ const SpendingAuthorizationHandler: React.FC = () => {
                   </Button>
 
                   {showLineItems && (
-                    <TableContainer
-                      component={Paper}
-                      sx={{
-                        overflow: 'hidden',
-                        mt: 2,
-                        width: '100%'
-                      }}
-                    >
-                      <Table
-                        sx={{
-                          width: '100%',
-                          '& th, & td': {
-                            px: 3,
-                            py: 1.5
-                          }
-                        }}
-                        aria-label='spending details table'
-                        size='medium'
-                      >
-                        <TableHead>
-                          <TableRow
-                            sx={{
-                              color: 'text.primary',
-                              '& th': {
-                                fontSize: '0.875rem',
-                                fontWeight: 600,
-                                color: 'text.primary',
-                                letterSpacing: '0.01em',
-                                borderBottom: '1px solid',
-                                borderColor: 'primary.light',
-                              }
-                            }}
-                          >
-                            <TableCell>Description</TableCell>
-                            <TableCell align='right'>Amount</TableCell>
-                          </TableRow>
-                        </TableHead>
-                        <TableBody>
-                          {currentPerm.lineItems.map((item, idx) => (
-                            <TableRow
-                              key={`item-${idx}-${item.description || 'unnamed'}`}
-                              sx={{
-                                '&:last-child td, &:last-child th': {
-                                  border: 0
-                                },
-                                '&:nth-of-type(odd)': {
-                                  bgcolor: 'background.default'
-                                },
-                                transition: 'background-color 0.2s ease',
-                                '&:hover': {
-                                  bgcolor: 'action.hover',
-                                }
-                              }}
-                            >
-                              <TableCell
-                                component='th'
-                                scope='row'
-                                sx={{
-                                  fontWeight: 500,
-                                  color: 'text.primary'
-                                }}
-                              >
-                                {item.description || '—'}
-                              </TableCell>
-                              <TableCell
-                                align='right'
-                                sx={{
-                                  fontWeight: 600,
-                                  color: 'secondary.main'
-                                }}
-                              >
-                                <AmountDisplay>
-                                  {item.satoshis}
-                                </AmountDisplay>
-                              </TableCell>
-                            </TableRow>
-                          ))}
-                        </TableBody>
-                      </Table>
-                    </TableContainer>
+                    <Stack component="ul" spacing={1.5} sx={{ pl: 0, listStyle: 'none', overflowWrap: 'anywhere' }}>
+                      {currentPerm.lineItems.map((item, idx) => (
+                        <Box component="li" key={idx}>
+                          <Typography variant="body2" color="text.secondary">
+                            {item.description || 'Payment detail'}
+                          </Typography>
+                          <Typography fontWeight={600}>
+                            {item.type === 'input' ? 'Applied credit −' : ''}
+                            {exactSats(item.satoshis, test)}
+                          </Typography>
+                        </Box>
+                      ))}
+                    </Stack>
                   )}
                 </>
               )}
@@ -314,6 +197,7 @@ const SpendingAuthorizationHandler: React.FC = () => {
               sx={permissionButton}
               variant="contained"
               color="primary"
+              disabled={!valid}
               onClick={() => handleGrant({ singular: false, amount: currentPerm.authorizationAmount })}
               data-testid="spending-prompt-approve-increase"
               data-proofrun="spending-prompt-approve-increase"
@@ -325,6 +209,7 @@ const SpendingAuthorizationHandler: React.FC = () => {
               sx={permissionButton}
               variant="contained"
               color="primary"
+              disabled={!valid}
               onClick={() => handleGrant({ singular: false, amount: currentPerm.authorizationAmount })}
               data-testid="spending-prompt-set-limit"
               data-proofrun="spending-prompt-set-limit"
@@ -336,6 +221,7 @@ const SpendingAuthorizationHandler: React.FC = () => {
               sx={permissionButton}
               variant="contained"
               color="primary"
+              disabled={!valid}
               onClick={() => handleGrant({ singular: true })}
               data-testid="spending-prompt-spend"
               data-proofrun="spending-prompt-spend"
@@ -344,7 +230,7 @@ const SpendingAuthorizationHandler: React.FC = () => {
             </Button>
           )}
         </Box>
-        {!isSpendingLimitIncrease && !isCreateSpendingLimit && (
+        {!isSpendingLimitIncrease && !isCreateSpendingLimit && suggested !== undefined && (
           <Tooltip
             describeChild
             title="Auto-approve future payments in this app up to this limit. You can revoke anytime."
@@ -355,13 +241,13 @@ const SpendingAuthorizationHandler: React.FC = () => {
               variant="text"
               fullWidth
               sx={{ ...permissionButton, mt: 0.5, textDecoration: 'underline' }}
-              onClick={() => handleGrant({ singular: false, amount: determineUpgradeAmount(currentPerm.amountPreviouslyAuthorized) })}
+              onClick={() => handleGrant({ singular: false, amount: suggested })}
               data-testid="spending-prompt-allow-up-to"
               data-proofrun="spending-prompt-allow-up-to"
               endIcon={<InfoOutlined sx={{ fontSize: '16px !important' }} />}
             >
               <span>
-                Allow up to <AmountDisplay readOnly showFiatAsInteger>{determineUpgradeAmount(currentPerm.amountPreviouslyAuthorized)}</AmountDisplay> per month
+                Allow up to {exactSats(suggested, test)} per month
               </span>
             </Button>
           </Tooltip>

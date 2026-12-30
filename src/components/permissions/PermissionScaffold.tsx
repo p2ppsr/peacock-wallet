@@ -1,5 +1,5 @@
 import { ReactNode } from 'react'
-import { Box, Stack, Typography, Chip } from '@mui/material'
+import { Box, Stack, Typography } from '@mui/material'
 import { SxProps, Theme } from '@mui/material/styles'
 import deterministicColor from '../../utils/deterministicColor'
 
@@ -80,46 +80,15 @@ export const PermissionHeader = ({ appDomain, contextLine, gradient }: Permissio
   const accent = gradient || deterministicColor(appDomain || 'app')
 
   return (
-    <Box
-      sx={{
-        backgroundImage: accent,
-        color: '#fff',
-        borderRadius: 2.5,
-        p: 2.5,
-        display: 'flex',
-        alignItems: 'center',
-        gap: 2,
-        boxShadow: '0 12px 30px rgba(0,0,0,0.18)',
-        position: 'relative',
-        overflow: 'hidden',
-        border: '1px solid rgba(255,255,255,0.15)'
-      }}
-    >
-      <Box sx={{
-        position: 'absolute',
-        inset: 0,
-        background: 'radial-gradient(circle at 20% 20%, rgba(255,255,255,0.15), transparent 35%), radial-gradient(circle at 80% 30%, rgba(255,255,255,0.12), transparent 30%)',
-        opacity: 0.9
-      }} />
-      <Chip
-        label="APP"
-        size="small"
-        sx={{
-          bgcolor: 'rgba(0,0,0,0.35)',
-          color: '#fff',
-          fontWeight: 700,
-          border: '1px solid rgba(255,255,255,0.35)'
-        }}
-      />
-      <Stack spacing={0.5} sx={{ position: 'relative', zIndex: 1 }}>
-        <Typography variant="overline" sx={{ color: 'rgba(255,255,255,0.9)', letterSpacing: 1 }}>
-          {contextLine || 'is asking for permission'}
-        </Typography>
-        <Typography variant="h5" sx={{ fontWeight: 800, color: '#fff' }}>
-          {appDomain || 'Unknown app'}
-        </Typography>
-      </Stack>
-    </Box>
+    <Stack spacing={0.5} sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>
+      <Box aria-hidden sx={{ height: 4, backgroundImage: accent, borderRadius: 2 }} />
+      <Typography variant="subtitle1" sx={{ fontWeight: 700, lineHeight: 1.35, color: 'text.primary' }}>
+        {appDomain || 'Unknown app'}
+      </Typography>
+      <Typography variant="body2" color="text.secondary">
+        {contextLine || 'is asking for permission'}
+      </Typography>
+    </Stack>
   )
 }
 

@@ -7,7 +7,7 @@ describe('payment approval identity', () => {
     expect(samePayment(details, { ...details })).toBe(true)
     for (const change of [
       { wallet: {} }, { client: {} }, { sender: 'other-profile' }, { recipient: 'another-recipient' },
-      { chain: 'main' }, { amount: 96 }, { route: 'address' }, { host: 'https://other.example' }
+      { chain: 'main' }, { amount: 96 }, { route: 'address' }, { host: 'https://other.example' }, { entry: 'USD:0.29' }
     ]) expect(samePayment(details, { ...details, ...change })).toBe(false)
   })
 })

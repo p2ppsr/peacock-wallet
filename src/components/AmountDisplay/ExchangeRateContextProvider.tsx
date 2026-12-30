@@ -8,6 +8,7 @@ const services = new Services('main')
 const EXCHANGE_RATE_UPDATE_INTERVAL = 5 * 60 * 1000
 
 type ExchangeRateState = {
+  usdPerBsv?: number
   satoshisPerUSD: number
   eurPerUSD: number
   gbpPerUSD: number
@@ -95,6 +96,7 @@ export const ExchangeRateContextProvider: React.FC<{
         const satoshisPerUSD = 100000000 / usdPerBsv // satsPerBsv * bsvPerUSD => satsPerUSD
         if (active) setState(oldState => ({
           ...oldState,
+          usdPerBsv,
           satoshisPerUSD,
           gbpPerUSD,
           eurPerUSD,

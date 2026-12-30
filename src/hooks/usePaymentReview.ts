@@ -7,13 +7,14 @@ interface PaymentDetails {
   recipient: string
   chain: string
   amount: number
+  entry?: string
   route: string
   host: string
 }
 
 export function samePayment(a: PaymentDetails, b: PaymentDetails): boolean {
   return a.wallet === b.wallet && a.client === b.client && a.sender === b.sender && a.recipient === b.recipient &&
-    a.chain === b.chain && a.amount === b.amount && a.route === b.route && a.host === b.host
+    a.chain === b.chain && a.amount === b.amount && a.entry === b.entry && a.route === b.route && a.host === b.host
 }
 
 export function usePaymentReview(details: PaymentDetails, onChange: (message: string) => void) {

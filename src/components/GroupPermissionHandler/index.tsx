@@ -1,8 +1,8 @@
 import { useRef } from 'react'
 import { toast } from 'react-toastify'
-import { PermissionFeeCancelled, verifySavedLimit } from '../../permissionFeeConsent'
+import { currentFeeDecision, PermissionFeeCancelled, verifySavedLimit } from '../../permissionFeeConsent'
 import { notifyWalletBalanceUpdated } from '../../walletBalanceEvents'
-import { useState, useEffect, useContext, useMemo, useCallback } from 'react'
+import { useState, useEffect, useContext, useMemo, useLayoutEffect } from 'react'
 import {
   DialogContent,
   Button,
@@ -14,8 +14,7 @@ import {
   ListItemText,
   Checkbox,
   TextField,
-  FormControlLabel,
-  InputAdornment
+  FormControlLabel
 } from '@mui/material'
 import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline'
 import { PermissionDecisionActions } from '../PermissionDecisionActions'
@@ -27,10 +26,9 @@ import ProtoChip from '../ProtoChip'
 import CertificateChip from '../CertificateChip'
 import BasketChip from '../BasketChip'
 import CounterpartyChip from '../CounterpartyChip'
-import AmountDisplay from '../AmountDisplay'
 import { ExchangeRateContext } from '../AmountDisplay/ExchangeRateContextProvider'
 import type { GroupedPermissions } from '@bsv/wallet-toolbox-client'
-import { isSupportedFiatCurrency } from '../../utils/currency'
+import { exactSats, limitText, limitUnit, reviewLimit, type LimitDraft } from '../../utils/walletAmount'
 
 // Local type definitions for group permissions
 type ProtocolPermission = {
@@ -64,6 +62,7 @@ const GroupPermissionHandler = () => {
     groupPermissionRequests,
     advanceGroupQueue,
     managers,
+    environment,
     settings
   } = useContext<WalletContextValue>(WalletContext)
 
@@ -71,33 +70,9 @@ const GroupPermissionHandler = () => {
     groupPermissionModalOpen
   } = useContext<UserContextValue>(UserContext)
 
-  const rates = useContext<any>(ExchangeRateContext)
-  const { satoshisPerUSD, fiatPerUSD } = rates || {}
-
-  const rawCurrency: string = String(
-    (settings as any)?.currency ??
-    (settings as any)?.fiatCurrency ??
-    (settings as any)?.displayCurrency ??
-    ''
-  ).toUpperCase()
-
-  type Unit =
-    | { kind: 'sats' }
-    | { kind: 'bsv' }
-    | { kind: 'fiat'; code: string }
-
-  const unit: Unit = useMemo(() => {
-    if (/SAT/i.test(rawCurrency)) return { kind: 'sats' }
-    if (rawCurrency === 'BSV' || /BITCOIN/i.test(rawCurrency)) return { kind: 'bsv' }
-    if (isSupportedFiatCurrency(rawCurrency)) return { kind: 'fiat', code: rawCurrency }
-    return { kind: 'sats' }
-  }, [rawCurrency])
-
-  const fiatRatesReady = useMemo(() => {
-    if (unit.kind !== 'fiat') return true
-    return !!satoshisPerUSD && typeof fiatPerUSD?.[unit.code] === 'number'
-  }, [unit, satoshisPerUSD, fiatPerUSD])
-
+  const rates = useContext(ExchangeRateContext)
+  const test = environment?.chain === 'ttn'
+  const unit = limitUnit(String(settings?.currency ?? ''), rates, test)
   const [originator, setOriginator] = useState('')
   const [requestID, setRequestID] = useState<string | null>(null)
   const [spendingAuthorization, setSpendingAuthorization] = useState<SpendingAuthorization | undefined>(undefined)
@@ -108,9 +83,10 @@ const GroupPermissionHandler = () => {
   const [checkedBasketKeys, setCheckedBasketKeys] = useState<Set<string>>(new Set())
   const [checkedCertificateKeys, setCheckedCertificateKeys] = useState<Set<string>>(new Set())
   const [spendingEnabled, setSpendingEnabled] = useState<boolean>(false)
-  const [spendingAmount, setSpendingAmount] = useState<string>('')
-  const [spendingAmountSats, setSpendingAmountSats] = useState<number | null>(null)
-  const [spendingAmountDirty, setSpendingAmountDirty] = useState<boolean>(false)
+  const [draft, setDraft] = useState<LimitDraft | null>(null)
+  const limit = reviewLimit(draft ?? {
+    key: unit.key, text: limitText(spendingAuthorization?.amount, unit, rates)
+  }, unit)
   const [isGranting, setIsGranting] = useState(false)
   const decisionInProgress = useRef(false)
   const [showDetails, setShowDetails] = useState(false)
@@ -146,79 +122,23 @@ const GroupPermissionHandler = () => {
   }
 
   const hasAccess = checkedProtocolKeys.size + checkedBasketKeys.size + checkedCertificateKeys.size > 0
-  const invalidLimit = spendingEnabled && (
-    !spendingAmount.trim() || spendingAmountSats === null || !Number.isSafeInteger(spendingAmountSats) || spendingAmountSats <= 0
-  )
+  const invalidLimit = spendingEnabled && !limit.sats
   const saveUnavailable = invalidLimit
-    ? 'Enter a positive monthly limit or turn off automatic payments.'
+    ? 'Check the limit or turn off automatic payments.'
     : !hasAccess && !spendingEnabled ? 'No permissions to save.' : undefined
 
-  const inputStep = useMemo(() => {
-    if (!fiatRatesReady && unit.kind === 'fiat') return 1
-    if (unit.kind === 'sats') return 1
-    if (unit.kind === 'bsv') return 0.00000001
-    return 0.01
-  }, [unit, fiatRatesReady])
-
-  const adornmentLabel = useMemo(() => {
-    if (!fiatRatesReady && unit.kind === 'fiat') return 'sats'
-    if (unit.kind === 'sats') return 'sats'
-    if (unit.kind === 'bsv') return 'BSV'
-    return unit.code === 'USD' ? '$' : unit.code === 'EUR' ? '€' : unit.code === 'GBP' ? '£' : unit.code
-  }, [unit, fiatRatesReady])
-
-  const satsToInput = useCallback((sats: number) => {
-    if (!fiatRatesReady && unit.kind === 'fiat') return sats
-    if (unit.kind === 'sats') return sats
-    if (unit.kind === 'bsv') return sats / 1e8
-
-    if (!satoshisPerUSD) return NaN
-    const usd = sats / satoshisPerUSD
-    const r = unit.code === 'USD' ? 1 : fiatPerUSD?.[unit.code]
-    if (typeof r !== 'number') return NaN
-    return usd * r
-  }, [unit, fiatRatesReady, satoshisPerUSD, fiatPerUSD])
-
-  const inputToSats = useCallback((amount: number) => {
-    if (!fiatRatesReady && unit.kind === 'fiat') return Math.round(amount)
-    if (unit.kind === 'sats') return Math.round(amount)
-    if (unit.kind === 'bsv') return Math.round(amount * 1e8)
-
-    if (!satoshisPerUSD) return NaN
-    const r = unit.code === 'USD' ? 1 : fiatPerUSD?.[unit.code]
-    if (typeof r !== 'number' || r === 0) return NaN
-    const usd = amount / r
-    return Math.round(usd * satoshisPerUSD)
-  }, [unit, fiatRatesReady, satoshisPerUSD, fiatPerUSD])
-
-  const formatInputFromSats = useCallback((sats: number) => {
-    const trimZeros = (s: string) => s.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '')
-    const v = satsToInput(sats)
-    if (!Number.isFinite(v)) return String(sats)
-
-    if (!fiatRatesReady && unit.kind === 'fiat') {
-      return String(Math.round(v))
+  // Once a user edits a limit, never reinterpret that text under another quote.
+  const activeRequest = groupPermissionRequests[0]?.requestID
+  useLayoutEffect(() => {
+    const changed = !!draft && draft.key !== unit.key
+    if (!changed && requestID === activeRequest) return
+    const pending = currentFeeDecision()
+    if (pending && pending.requestID === requestID && pending.manager === managers.permissionsManager &&
+      (requestID !== activeRequest || pending.amount !== undefined)) {
+      pending.decide(false)
     }
-    if (unit.kind === 'sats') return String(Math.round(v))
-    if (unit.kind === 'bsv') return trimZeros(v.toFixed(8))
-
-    const abs = Math.abs(v)
-    if (abs > 0 && abs < 1) {
-      const e = Math.floor(Math.log10(abs))
-      const decimals = Math.min(12, Math.max(2, 3 - 1 - e))
-      return trimZeros(v.toFixed(decimals))
-    }
-
-    return trimZeros(v.toFixed(2))
-  }, [satsToInput, unit, fiatRatesReady])
-
-  useEffect(() => {
-    if (!spendingAuthorization) return
-    if (spendingAmountDirty) return
-    if (typeof spendingAmountSats !== 'number' || !Number.isFinite(spendingAmountSats)) return
-    const next = formatInputFromSats(spendingAmountSats)
-    setSpendingAmount(prev => (prev === next ? prev : next))
-  }, [spendingAuthorization, spendingAmountDirty, spendingAmountSats, formatInputFromSats])
+    if (changed && draft.text) setDraft({ key: '', text: '' })
+  }, [unit.key, draft, requestID, activeRequest, managers.permissionsManager])
 
   const finishWithoutSaving = async (deny: boolean) => {
     if (!requestID || decisionInProgress.current) return
@@ -237,7 +157,7 @@ const GroupPermissionHandler = () => {
   const askEachTime = () => finishWithoutSaving(false)
 
   const handleGrant = async (button: HTMLButtonElement) => {
-    if (decisionInProgress.current || saveUnavailable) return
+    if (decisionInProgress.current || saveUnavailable || !requestID || activeRequest !== requestID) return
     decisionInProgress.current = true
     setIsGranting(true)
     try {
@@ -249,9 +169,9 @@ const GroupPermissionHandler = () => {
       }
 
       if (spendingAuthorization && spendingEnabled) {
-        if (spendingAmountSats === null) return
+        if (!limit.sats) return
         granted.spendingAuthorization = {
-          amount: spendingAmountSats,
+          amount: limit.sats,
           description: spendingAuthorization.description
         } as any
       }
@@ -355,15 +275,7 @@ const GroupPermissionHandler = () => {
 
           setSpendingAuthorization(groupPermissions?.spendingAuthorization)
           setSpendingEnabled(!!groupPermissions?.spendingAuthorization)
-          setSpendingAmountDirty(false)
-          if (groupPermissions?.spendingAuthorization) {
-            const sats = Number(groupPermissions.spendingAuthorization.amount)
-            setSpendingAmountSats(Number.isFinite(sats) ? sats : null)
-            setSpendingAmount(Number.isFinite(sats) ? formatInputFromSats(sats) : String(groupPermissions.spendingAuthorization.amount))
-          } else {
-            setSpendingAmountSats(null)
-            setSpendingAmount('')
-          }
+          setDraft(null)
         } catch (e) {
           console.error('Error processing group permission request:', e)
         }
@@ -382,12 +294,10 @@ const GroupPermissionHandler = () => {
       setCheckedBasketKeys(new Set())
       setCheckedCertificateKeys(new Set())
       setSpendingEnabled(false)
-      setSpendingAmount('')
-      setSpendingAmountSats(null)
-      setSpendingAmountDirty(false)
+      setDraft(null)
       setShowDetails(false)
     }
-  }, [groupPermissionRequests, advanceGroupQueue, requestID, formatInputFromSats])
+  }, [groupPermissionRequests, advanceGroupQueue, requestID])
 
   const handleDialogClose = (_event: any, reason?: string) => {
     // Close and Escape decline this request, as on mobile. Only an explicit
@@ -473,6 +383,7 @@ const GroupPermissionHandler = () => {
               control={
                 <Checkbox
                   checked={spendingEnabled}
+                  disabled={isGranting}
                   onChange={(e) => setSpendingEnabled(e.target.checked)}
                   inputProps={{
                     'aria-label': 'Enable automatic payments'
@@ -486,41 +397,19 @@ const GroupPermissionHandler = () => {
             {spendingEnabled && (
               <Box sx={{ mt: 1 }}>
                 <TextField
-                  label={!fiatRatesReady && unit.kind === 'fiat' ? 'Max satoshis' : unit.kind === 'fiat' ? `Max ${unit.code}` : unit.kind === 'bsv' ? 'Max BSV' : 'Max satoshis'}
-                  type='number'
-                  value={spendingAmount}
-                  onChange={(e) => {
-                    const next = e.target.value
-                    setSpendingAmount(next)
-                    setSpendingAmountDirty(true)
-                    const n = Number(next)
-                    if (!Number.isFinite(n)) {
-                      setSpendingAmountSats(null)
-                      return
-                    }
-                    const sats = inputToSats(n)
-                    setSpendingAmountSats(Number.isFinite(sats) ? sats : null)
-                  }}
+                  label={`Max ${unit.label}`}
+                  type="text"
+                  value={limit.text}
+                  disabled={isGranting}
+                  onChange={event => setDraft({ key: unit.key, text: event.target.value })}
                   fullWidth
                   inputProps={{
-                    min: 0,
-                    step: inputStep,
+                    inputMode: unit.numeric ? 'numeric' : 'decimal',
                     'aria-label': 'Grouped spending maximum'
                   }}
                   data-testid="group-permission-spending-amount"
                   data-proofrun="group-permission-spending-amount"
-                  InputProps={{
-                    startAdornment: <InputAdornment position="start">{adornmentLabel}</InputAdornment>
-                  }}
-                  helperText={
-                    !invalidLimit
-                      ? (
-                        <>
-                          Spend up to <AmountDisplay showFiatAsInteger>{spendingAmountSats}</AmountDisplay> per month without asking again
-                        </>
-                      )
-                      : 'Enter a positive amount'
-                  }
+                  helperText={limit.error || `Up to ${exactSats(limit.sats, test)} each month without asking again.`}
                   error={invalidLimit}
                 />
               </Box>

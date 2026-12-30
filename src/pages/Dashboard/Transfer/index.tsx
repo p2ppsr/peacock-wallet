@@ -39,14 +39,13 @@ import type { IdentityClient, WalletInterface } from '@bsv/sdk'
 import { Wallet } from '@bsv/wallet-toolbox-client'
 import { WalletContext } from '../../../WalletContext'
 import { toast } from 'react-toastify'
-import { CurrencyConverter } from '@bsv/amountinator'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { ExchangeRateContext } from '../../../components/AmountDisplay/ExchangeRateContextProvider'
 import AmountDisplay from '../../../components/AmountDisplay'
 import { isSupportedFiatCurrency } from '../../../utils/currency'
 import type { WalletChain } from '../../../config'
 import { showSatoshiShopFundingModal, showSatoshiShopPendingTransactionsModal } from '../../Shop/shopModal'
-import { parsePaymentAmount } from './paymentAmount'
+import { walletUnit, exactSats, validSats } from '../../../utils/walletAmount'
 import {
   receiveOnlyWallet,
   receivePayment,
@@ -97,24 +96,18 @@ const FEE_REVIEW_TIMEOUT_MS = 120_000
 function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, amountToReturn, identityClient, walletClient, senderIdentity, chain, adminOriginator }: PaymentFormProps) {
   const [searchValue, setSearchValue] = useState(defaultRecipient ?? '')
   const [options, setOptions] = useState<ResolvedIdentity[]>([])
-  const [amount, setAmount] = useState<number>(0)
-  const [amountInput, setAmountInput] = useState(amountToReturn ? String(amountToReturn) : '')
-  const [amountError, setAmountError] = useState('')
   const [selectedCurrency, setSelectedCurrency] = useState<'SATS' | 'USD' | 'GBP' | 'EUR' | 'BSV'>('SATS')
   const [sending, setSending] = useState(false)
   const [feeReview, setFeeReview] = useState<FeeReview | null>(null)
   const decideFeeReview = useRef<((allow: boolean) => void) | null>(null)
-  const currencyConverter = useMemo(() => new CurrencyConverter(0), [])
-  const [converterReady, setConverterReady] = useState(false)
-  const [rateUnavailable, setRateUnavailable] = useState(false)
-  const pendingRates = useRef<Promise<boolean> | null>(null)
   const [resolvedIdentity, setResolvedIdentity] = useState<ResolvedIdentity | null>(defaultRecipient ? { identityKey: defaultRecipient } : null)
   const [sendError, setSendError] = useState<string | null>(null)
   const [lastSent, setLastSent] = useState<{ identity: ResolvedIdentity; amount: number } | null>(null)
   const [savedRevision, setSavedRevision] = useState(0)
   const [checked, setChecked] = useState<{ id: string; message: string } | null>(null)
   const { settings } = useContext(WalletContext)
-  const { isFiatPreferred, satoshisPerUSD, fiatPerUSD } = useContext(ExchangeRateContext)
+  const rates = useContext(ExchangeRateContext)
+  const { isFiatPreferred, satoshisPerUSD, fiatPerUSD } = rates
   const preferredCurrency = String(settings.currency ?? '').toUpperCase()
   const prefersFiat = preferredCurrency ? isSupportedFiatCurrency(preferredCurrency) : isFiatPreferred
   const fiatRateReady = Number.isFinite(satoshisPerUSD) && satoshisPerUSD > 0 &&
@@ -137,62 +130,20 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, amount
     catch { return null }
   }, [senderIdentity, chain, savedRevision])
 
-  const wantsRate = selectedCurrency !== 'SATS' && selectedCurrency !== 'BSV'
-  useEffect(() => {
-    if (chain === 'ttn' || !wantsRate || converterReady) return undefined
-    let active = true
-    setRateUnavailable(false)
-    pendingRates.current ??= currencyConverter.fetchExchangeRates().then(() => true, () => false).finally(() => { pendingRates.current = null })
-    void pendingRates.current.then(ready => {
-      if (active) {
-        setConverterReady(ready)
-        setRateUnavailable(!ready)
-      }
-    })
-    return () => { active = false }
-  }, [chain, wantsRate, converterReady, currencyConverter])
-
+  const unit = walletUnit(selectedCurrency, rates, chain === 'ttn')
+  const [draft, setDraft] = useState(() => ({
+    text: validSats(amountToReturn) ? String(amountToReturn) : '', key: unit.key
+  }))
+  const stale = draft.key === 'expired' || (!!draft.text && draft.key !== unit.key)
+  useLayoutEffect(() => {
+    if (stale && draft.text) setDraft({ text: '', key: 'expired' })
+  }, [stale, draft.text])
+  const amountInput = stale ? '' : draft.text
+  const parsed = unit.parse(amountInput)
+  const amount = parsed.satoshis ?? 0
+  const amountError = stale ? 'The rate changed. Enter the amount again.' : parsed.error
   const shortKey = (value: string) => value.length > 16 ? `${value.slice(0, 8)}…${value.slice(-6)}` : value
-  const formatAmount = (value: number) => `${value.toLocaleString()} ${chain === 'main' ? '' : 'test '}sat${value === 1 ? '' : 's'}`
-
-  const convertToSats = useCallback((value: string, currency: string) => {
-    setAmountInput(value)
-    if (chain === 'ttn' && currency !== 'SATS') {
-      setAmount(0)
-      setAmountError('Enter a Terra Testnet payment in test sats.')
-      return
-    }
-    const parsed = parsePaymentAmount(value, currency)
-    setAmountError(parsed.error ?? '')
-    if (parsed.error || parsed.value === 0) {
-      setAmount(0)
-      return
-    }
-    if (parsed.satoshis !== undefined) {
-      setAmount(parsed.satoshis)
-      return
-    }
-    if (!converterReady) {
-      setAmount(0)
-      return
-    }
-    try {
-      const sats = Math.floor(currencyConverter.convertCurrency(parsed.value, currency, 'SATS') ?? 0)
-      if (!Number.isSafeInteger(sats) || sats <= 0) {
-        setAmount(0)
-        setAmountError('This amount is less than one sat or exceeds the supported limit.')
-        return
-      }
-      setAmount(sats)
-    } catch (error) {
-      setAmount(0)
-      setAmountError((error as Error)?.message ?? 'Unable to calculate amount')
-    }
-  }, [chain, converterReady, currencyConverter])
-
-  useEffect(() => {
-    convertToSats(amountInput, selectedCurrency)
-  }, [amountInput, selectedCurrency, convertToSats])
+  const formatAmount = (value: number) => exactSats(value, chain === 'ttn')
 
   const fetchIdentities = useCallback(async (query: string) => {
     const generation = ++lookupGeneration.current
@@ -237,7 +188,7 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, amount
       const target = parseReceivingLink(trimmed, chain)
       if (target?.amount !== undefined) {
         setSelectedCurrency('SATS')
-        setAmountInput(String(target.amount))
+        setDraft({ text: String(target.amount), key: walletUnit('SATS', rates, chain === 'ttn').key })
       }
       return
     }
@@ -247,7 +198,7 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, amount
       return
     }
     fetchIdentities(trimmed)
-  }, [fetchIdentities, chain])
+  }, [fetchIdentities, chain, rates])
 
   const handleSelectIdentity = useCallback((_: unknown, value: ResolvedIdentity | string | null) => {
     lookupGeneration.current += 1
@@ -303,8 +254,8 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, amount
 
   const { confirmOpen, setConfirmOpen, beginReview, assertCurrent } = usePaymentReview({
     wallet: walletClient, client: peerPay, sender: senderIdentity, recipient: effectiveRecipient,
-    chain, amount, route: link ?? 'identity', host: messageBoxHost
-  }, setSendError)
+    chain, amount, route: link ?? 'identity', host: messageBoxHost, entry: JSON.stringify([unit.key, amountInput])
+  }, message => { if (!stale) setSendError(message) })
   const localQuoteWallet = walletClient instanceof Wallet
   const reviewExactCost = (quote: PeerPaymentQuote) => new Promise<boolean>(resolve => {
     const finish = (allow: boolean) => {
@@ -344,8 +295,7 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, amount
       await sendSavedPayment(reviewedWallet, localStorage, effectiveRecipient, amount, crypto.randomUUID())
       onSent?.()
       setLastSent({ identity: resolvedIdentity ?? { identityKey: effectiveRecipient }, amount })
-      setAmountInput('')
-      setAmount(0)
+      setDraft({ text: '', key: unit.key })
       setSearchValue('')
       setResolvedIdentity(null)
     } catch (error) {
@@ -505,7 +455,11 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, amount
             select
             label="Currency"
             value={selectedCurrency}
-            onChange={(e) => setSelectedCurrency(e.target.value as any)}
+            onChange={event => {
+              setSelectedCurrency(event.target.value as typeof selectedCurrency)
+              setDraft({ text: '', key: '' })
+              setSendError(null)
+            }}
             fullWidth
           >
             {(chain === 'ttn' ? ['SATS'] : ['SATS', 'USD', 'GBP', 'EUR', 'BSV']).map((code) => (
@@ -515,21 +469,22 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, amount
         </Grid>
         <Grid item xs={12} sm={8}>
           <TextField
-            label={`Amount (${selectedCurrency})`}
+            label={`Amount (${unit.label})`}
             variant="outlined"
             value={amountInput}
-            onChange={(e) => { setSendError(null); convertToSats(e.target.value, selectedCurrency) }}
+            onChange={event => { setSendError(null); setDraft({ text: event.target.value, key: unit.key }) }}
             error={Boolean(amountError)}
-            helperText={amountError || (!wantsRate || converterReady ? `Will send ${formatAmount(amount)}` :
-              rateUnavailable ? 'Rates are unavailable. Choose sats to continue.' : 'Loading rates…')}
+            helperText={amountError || (!unit.available ? 'Rates unavailable. Choose sats to continue.' :
+              amount ? `Will send ${formatAmount(amount)}` : undefined)}
             fullWidth
-            inputMode={selectedCurrency === 'SATS' ? 'numeric' : 'decimal'}
+            inputProps={{ inputMode: unit.numeric ? 'numeric' : 'decimal' }}
           />
         </Grid>
       </Grid>
 
       {sendError && (
-        <Alert severity="error" onClose={() => setSendError(null)} sx={{ borderRadius: 2 }}>
+        <Alert severity="error" onClose={() => setSendError(null)}
+          sx={{ borderRadius: 2, '& .MuiAlert-message': { overflowWrap: 'anywhere' } }}>
           {sendError}
         </Alert>
       )}
@@ -538,6 +493,7 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, amount
         <Button
           variant="contained"
           disabled={!canSend}
+          sx={{ '&.Mui-disabled': { backgroundImage: 'none', bgcolor: 'action.disabledBackground', color: 'text.secondary' } }}
           onClick={() => {
             if (localQuoteWallet) void performSend(beginReview())
             else setConfirmOpen(true)
