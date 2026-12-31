@@ -41,7 +41,7 @@ function fixture(first: PeerMessage) {
   })
   const wallet = { getPublicKey: vi.fn(async () => ({ publicKey: owner.toString() })), internalizeAction }
   const create = () => new PaymentInbox({ walletClient: wallet as unknown as WalletInterface, chain: 'ttn' })
-  const storage = { findOutputs: vi.fn(async ({partial}) => [credits.get(partial.txid)].filter(Boolean)) }
+  const storage = { getAuth:vi.fn().mockResolvedValue({userId:4}), findOutputs: vi.fn(async ({partial}) => [credits.get(partial.txid)].filter(Boolean)) }
   vi.spyOn(MessageBoxClient.prototype, 'listMessages').mockImplementation(async () => structuredClone(inbox))
   const lite = vi.spyOn(MessageBoxClient.prototype, 'listMessagesLite').mockImplementation(async () => structuredClone(inbox))
   const ack = vi.spyOn(MessageBoxClient.prototype, 'acknowledgeMessage').mockImplementation(async () => {
@@ -109,6 +109,19 @@ describe('Peacock payment inbox', () => {
     await f.accept()
     expect(f.events).toEqual(['credit', 'credit', 'ack'])
     expect(f.credits.size).toBe(2)
+  })
+
+  it('identifies changed proof before import separately from a lost wallet response', async () => {
+    const f = fixture(notice(one))
+    const client = f.create()
+    const [selected] = await client.listIncomingPayments(host)
+    f.lite.mockResolvedValueOnce([notice(two)])
+    await expect(f.accept(client, selected)).rejects.toMatchObject({name:'PaymentNotImported'})
+    expect(f.internalizeAction).not.toHaveBeenCalled()
+    f.lite.mockResolvedValueOnce([notice(one)])
+    f.internalizeAction.mockRejectedValueOnce(new Error('Lost import response'))
+    await expect(f.accept(client, selected)).rejects.not.toMatchObject({name:'PaymentNotImported'})
+    expect(f.internalizeAction).toHaveBeenCalledOnce()
   })
 
   it('recovers a lost acknowledgement without repeating the credit or deleting by ID', async () => {

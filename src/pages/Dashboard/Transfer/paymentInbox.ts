@@ -4,7 +4,7 @@ import {
 } from '@bsv/message-box-client'
 import { BEEF_V1, BEEF_V2, Beef, Transaction } from '@bsv/sdk'
 import { resolveWalletEnvironment, type WalletChain } from '../../../config'
-import { sameNotice } from './peerPayAcceptance'
+import { sameNotice, PaymentNotImported } from './peerPayAcceptance'
 
 // The public decoder accepts historical notices. SDK settlement needs Atomic
 // BEEF. Only convert plain envelopes with a single complete dependency graph.
@@ -33,11 +33,26 @@ function normalizeLegacyNotice(message: PeerMessage) {
 export class PaymentInbox extends PeerPayClient {
   private readonly relay: string
   private reviewed?: IncomingPayment
+  private readonly receiptWrite: { started: boolean }
 
   constructor({ chain, ...config }: Pick<PeerPayClientConfig, 'walletClient' | 'originator' | 'enableLogging'> & { chain: WalletChain }) {
     // A staging relay alone still selects the SDK's mainnet directory.
     const { messageBoxHost, networkPreset } = resolveWalletEnvironment(chain)
-    super({ ...config, messageBoxHost, networkPreset })
+    const receiptWrite = { started: false }
+    const walletClient = new Proxy(config.walletClient, {
+      get(target, key) {
+        const value = Reflect.get(target, key, target)
+        if (key === 'internalizeAction') return async (...args: Parameters<typeof target.internalizeAction>) => {
+          // A rejected or lost response can still have committed. Once this
+          // request starts, only original-credit evidence resolves the result.
+          receiptWrite.started = true
+          return await target.internalizeAction(...args)
+        }
+        return typeof value === 'function' ? value.bind(target) : value
+      }
+    })
+    super({ ...config, walletClient, messageBoxHost, networkPreset })
+    this.receiptWrite = receiptWrite
     this.relay = messageBoxHost
   }
 
@@ -72,8 +87,13 @@ export class PaymentInbox extends PeerPayClient {
   override async acceptPayment(payment: IncomingPayment) {
     if (this.reviewed) throw new Error('A payment is being checked.')
     this.reviewed = payment
+    this.receiptWrite.started = false
     try { return await super.acceptPayment(payment) }
-    finally { this.reviewed = undefined }
+    catch (error) {
+      if (!this.receiptWrite.started) throw new PaymentNotImported()
+      throw error
+    }
+    finally { this.reviewed = undefined; this.receiptWrite.started = false }
   }
 
   override async findIncomingPaymentsByMessageId(id: string, host = this.relay) {

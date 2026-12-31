@@ -58,7 +58,7 @@ function receiptFixture() {
   }
   const credit = {
     txid: tx.id('hex'), vout: 1, satoshis: 25, senderIdentityKey: payment.sender,
-    ...customInstructions, spendable: false
+    ...customInstructions, userId: 4, spendable: false
   }
   const client = {
     acceptPayment: vi.fn().mockResolvedValue({ paymentResult: { accepted: true } }),
@@ -66,7 +66,7 @@ function receiptFixture() {
     acknowledgeMessage: vi.fn().mockResolvedValue('success')
   }
   const inbox = {
-    storage: { findOutputs: vi.fn().mockResolvedValue([credit]) },
+    storage: { findOutputs: vi.fn().mockResolvedValue([credit]), getAuth: vi.fn().mockResolvedValue({userId:4}) },
     isCurrent: () => true
   }
   return { payment, credit, client, inbox }
@@ -106,7 +106,7 @@ describe('PeerPay redelivery after reopening', () => {
         ...owned, status, transactionId: 0, reference: 'Zml4dHVyZQ==', description: 'PeerPay payment', isOutgoing: false
       })
       await local.insertOutput({
-        ...owned, ...credit, transactionId, outputId: 0, change: true, providedBy: 'storage', purpose: 'change',
+        ...owned, ...credit, userId, transactionId, outputId: 0, change: true, providedBy: 'storage', purpose: 'change',
         type: 'P2PKH', outputDescription: 'PeerPay credit', lockingScript: [81]
       })
       const reopened = { ...inbox, storage }
@@ -124,6 +124,10 @@ describe('PeerPay redelivery after reopening', () => {
       expect(client.acceptPayment).not.toHaveBeenCalled()
       expect(client.findIncomingPaymentsByMessageId).not.toHaveBeenCalled()
       expect(client.acknowledgeMessage).not.toHaveBeenCalled()
+      client.acceptPayment.mockImplementationOnce(async () => {
+        await local.insertOutput({...owned,...credit,userId, vout:0, transactionId, outputId:0,change:true,providedBy:'storage',purpose:'change',type:'P2PKH',outputDescription:'Second payment',lockingScript:[81]})
+        return {paymentResult:{accepted:true}}
+      })
       await expect(receivePayment(client, other, { ...inbox, storage })).resolves.toBe('received')
       expect(client.acceptPayment).toHaveBeenCalledExactlyOnceWith(other)
     } finally {
@@ -198,16 +202,76 @@ describe('PeerPay redelivery after reopening', () => {
     if (condition === 'absent') inbox.storage.findOutputs.mockResolvedValueOnce([])
     if (condition === 'duplicate') inbox.storage.findOutputs.mockResolvedValueOnce([credit, credit])
     if (condition === 'other sender') inbox.storage.findOutputs.mockResolvedValueOnce([{ ...credit, senderIdentityKey: 'other' }])
-    if (condition === 'other profile') inbox.isCurrent = vi.fn().mockReturnValueOnce(true).mockReturnValue(false)
+    if (condition === 'other profile') inbox.isCurrent = vi.fn().mockReturnValueOnce(true).mockReturnValueOnce(true).mockReturnValueOnce(true).mockReturnValue(false)
     if (condition === 'unreadable') inbox.storage.findOutputs.mockRejectedValueOnce(new Error('Offline'))
     await expect(receivePayment(client, payment, inbox)).rejects.toThrow()
     expect(client.acceptPayment).toHaveBeenCalledOnce()
     expect(client.acknowledgeMessage).not.toHaveBeenCalled()
   })
 
-  it('serializes simultaneous deliveries of one output under different IDs', async () => {
+  it.each(['wrong', 'missing'])('does not report a %s-owner row as a receipt at click time', async condition => {
+    const { client, payment, inbox, credit } = receiptFixture()
+    const row = { ...credit, userId: condition === 'wrong' ? 5 : undefined }
+    inbox.storage.findOutputs.mockResolvedValueOnce([row])
+    await expect(receivePayment(client, payment, inbox)).rejects.toThrow()
+    expect(client.acceptPayment).not.toHaveBeenCalled()
+  })
+
+  it.each(['wrong', 'missing'])('does not report a %s-owner row after a lost write', async condition => {
+    const { client, payment, inbox, credit } = receiptFixture()
+    const row = {...credit, userId:condition === 'wrong' ? 5 : undefined}
+    inbox.storage.findOutputs.mockResolvedValueOnce([]).mockResolvedValueOnce([row])
+    client.acceptPayment.mockRejectedValueOnce(new Error('Response lost'))
+    await expect(receivePayment(client, payment, inbox)).rejects.toThrow()
+    expect(client.acceptPayment).toHaveBeenCalledOnce()
+  })
+
+  it('retains one owner through both reads after a lost response', async () => {
+    const { client, payment, inbox, credit } = receiptFixture()
+    inbox.storage.findOutputs.mockResolvedValueOnce([]).mockResolvedValueOnce([{...credit, userId:5}])
+    client.acceptPayment.mockRejectedValueOnce(new Error('Response lost'))
+    inbox.storage.getAuth.mockResolvedValueOnce({userId:4}).mockResolvedValueOnce({userId:4})
+      .mockResolvedValueOnce({userId:4}).mockResolvedValue({userId:5})
+    await expect(receivePayment(client,payment,inbox)).rejects.toThrow(/wallet changed/)
+    expect(client.acceptPayment).toHaveBeenCalledOnce()
+    expect(inbox.storage.findOutputs).toHaveBeenCalledTimes(1)
+  })
+
+  it('checks session selection after the awaited owner read completes', async () => {
+    const { client, payment, inbox } = receiptFixture()
+    let current = true
+    inbox.isCurrent = () => current
+    inbox.storage.getAuth.mockImplementationOnce(async () => ({userId:4}))
+      .mockImplementationOnce(async () => ({userId:4}))
+      .mockImplementationOnce(async () => {current=false;return {userId:4}})
+    await expect(receivePayment(client,payment,inbox)).rejects.toThrow(/wallet changed/)
+    expect(client.acceptPayment).not.toHaveBeenCalled()
+  })
+
+  it('does not report a completed response on a newly selected owner', async () => {
     const { client, payment, inbox } = receiptFixture()
     inbox.storage.findOutputs.mockResolvedValue([])
+    client.acceptPayment.mockImplementationOnce(async () => {
+      inbox.storage.getAuth.mockResolvedValue({userId:5})
+      return {paymentResult:{accepted:true}}
+    })
+    await expect(receivePayment(client,payment,inbox)).rejects.toThrow(/wallet changed/)
+    expect(client.acceptPayment).toHaveBeenCalledOnce()
+  })
+
+  it.each(['absent','wrong owner','missing owner'])('keeps an accepted reply unresolved with %s receipt evidence', async condition => {
+    const { client, payment, inbox, credit } = receiptFixture()
+    inbox.storage.findOutputs.mockResolvedValueOnce([])
+    if (condition === 'absent') inbox.storage.findOutputs.mockResolvedValue([])
+    if (condition === 'wrong owner') inbox.storage.findOutputs.mockResolvedValue([{...credit,userId:5}])
+    if (condition === 'missing owner') inbox.storage.findOutputs.mockResolvedValue([{...credit,userId:undefined}])
+    await expect(receivePayment(client,payment,inbox)).rejects.toThrow()
+    expect(client.acceptPayment).toHaveBeenCalledOnce()
+  })
+
+  it('serializes simultaneous deliveries of one output under different IDs', async () => {
+    const { client, payment, inbox } = receiptFixture()
+    inbox.storage.findOutputs.mockResolvedValueOnce([])
     const first = receivePayment(client, payment, inbox)
     await expect(receivePayment(client, { ...payment, messageId: 'duplicate' }, inbox)).rejects.toThrow(/being checked/)
     await expect(first).resolves.toBe('received')

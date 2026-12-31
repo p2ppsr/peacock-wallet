@@ -7,6 +7,13 @@ import { notifyWalletActivityCommitted, notifyWalletBalanceUpdated } from '../..
 export const PEER_PAY_ACCEPTANCE_ERROR_MESSAGE =
   'Couldn’t confirm receipt. Check your wallet activity. Don’t ask for another payment.'
 
+export class PaymentNotImported extends Error {
+  constructor(message = 'This payment needs another review. Refresh your inbox to check it again.') {
+    super(message)
+    this.name = 'PaymentNotImported'
+  }
+}
+
 export const assertPeerPayAcceptanceSucceeded = (result: unknown): void => {
   if (typeof result === 'string') throw new Error(result || 'PeerPay did not accept the payment')
   if ((result as { paymentResult?: { accepted?: boolean } } | null)?.paymentResult?.accepted !== true) {
@@ -34,7 +41,7 @@ export function sameNotice(a: IncomingPayment, b: IncomingPayment): boolean {
 }
 
 type Inbox = {
-  storage: Pick<Wallet['storage'], 'findOutputs'>
+  storage: Pick<Wallet['storage'], 'findOutputs' | 'getAuth'>
   isCurrent: () => boolean
 }
 type Acceptor = Pick<PeerPayClient, 'acceptPayment'>
@@ -71,16 +78,21 @@ export function mergeNotices(list: IncomingPayment[], arrivals: IncomingPayment[
   return [...pending.values()]
 }
 
-async function readCredit({ storage, isCurrent }: Inbox, payment: IncomingPayment, point: ReturnType<typeof paymentPoint>) {
+async function readCredit({ storage, isCurrent }: Inbox, payment: IncomingPayment, point: ReturnType<typeof paymentPoint>, ownerId?: number) {
+  const owner = (await storage.getAuth(true)).userId
+  if (!Number.isSafeInteger(owner) || owner < 1 || (ownerId !== undefined && owner !== ownerId) || !isCurrent()) {
+    throw new Error('The receiving wallet changed.')
+  }
   const { derivationPrefix, derivationSuffix } = payment.token.customInstructions
   if (!payment.sender || !derivationPrefix || !derivationSuffix) throw new Error('Missing payment details.')
   const rows = await storage.findOutputs({
-    partial: point, txStatus: ['completed', 'unproven'], noScript: true, paged: { limit: 2 }
+    partial: { ...point, userId: owner }, txStatus: ['completed', 'unproven'], noScript: true, paged: { limit: 2 }
   })
-  if (!isCurrent()) throw new Error('The receiving wallet changed.')
+  const currentOwner = (await storage.getAuth(true)).userId
+  if (currentOwner !== owner || !isCurrent()) throw new Error('The receiving wallet changed.')
   if (!rows.length) return undefined
   const [credit] = rows
-  if (rows.length !== 1 || credit.txid !== point.txid || credit.vout !== point.vout ||
+  if (rows.length !== 1 || credit.userId !== owner || credit.txid !== point.txid || credit.vout !== point.vout ||
       credit.satoshis !== payment.token.amount || credit.senderIdentityKey !== payment.sender ||
       credit.derivationPrefix !== derivationPrefix || credit.derivationSuffix !== derivationSuffix) {
     throw new Error('Check this payment in Activity.')
@@ -94,7 +106,7 @@ export type InboxReview = Record<'pending' | 'credited' | 'uncertain', IncomingP
 // after restart and on live redelivery. Never import or clear notices here.
 export async function reviewIncomingPayments(
   payments: IncomingPayment[],
-  inbox: Inbox & { storage: Pick<Wallet['storage'], 'findOutputs' | 'getAuth'> },
+  inbox: Inbox,
 ): Promise<InboxReview> {
   const result: InboxReview = { pending: [], credited: [], uncertain: [] }
   if (!payments.length) return result
@@ -114,7 +126,7 @@ export async function reviewIncomingPayments(
     const group = payments.slice(offset, Math.min(offset + 4, limit))
     const states = await Promise.all(group.map(async (payment): Promise<keyof InboxReview> => {
       try {
-        const credit = await readCredit(inbox, payment, paymentPoint(payment.token))
+        const credit = await readCredit(inbox, payment, paymentPoint(payment.token), ownerId)
         if (!credit) return 'pending'
         return credit.userId === ownerId ? 'credited' : 'uncertain'
       } catch {
@@ -138,16 +150,20 @@ export async function receivePayment(
   if (key && receiving.has(key)) throw new Error('This payment is being checked.')
   if (key) receiving.add(key)
   try {
-    if (inbox && await readCredit(inbox, payment, point)) {
+    const ownerId = inbox && (await inbox.storage.getAuth(true)).userId
+    if (inbox && (!Number.isSafeInteger(ownerId) || ownerId! < 1 || !inbox.isCurrent())) throw new Error('The receiving wallet changed.')
+    if (inbox && await readCredit(inbox, payment, point, ownerId)) {
       // An ID-only acknowledgement can delete a newer payment even after
       // a fresh read. Keep the credit and leave its relay notice intact.
       return 'already-received'
     }
     try {
       assertPeerPayAcceptanceSucceeded(await client.acceptPayment(payment))
+      if (inbox && !await readCredit(inbox, payment, point, ownerId)) throw new Error('Check this payment in Activity.')
     } catch (error) {
+      if (error instanceof PaymentNotImported) throw error
       // A wallet may have committed before its response was lost.
-      if (!inbox || !await readCredit(inbox, payment, point)) throw error
+      if (!inbox || !await readCredit(inbox, payment, point, ownerId)) throw error
     }
     notifyWalletActivityCommitted()
     return 'received'
