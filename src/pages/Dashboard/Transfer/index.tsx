@@ -53,7 +53,8 @@ import {
   type InboxReview,
   paymentOutput,
   mergeNotices,
-  PEER_PAY_ACCEPTANCE_ERROR_MESSAGE
+  PEER_PAY_ACCEPTANCE_ERROR_MESSAGE,
+  PaymentNotImported
 } from './peerPayAcceptance'
 import {
   checkSavedPayment,
@@ -590,11 +591,12 @@ type PaymentListProps = {
   onSendBack: (payment: IncomingPayment) => void
 }
 
-function PaymentList({ payments, credited, unchecked, onRefresh, onAccept, peerPay, loading, identityClient, chain, unavailable, onSendBack }: PaymentListProps) {
+export function PaymentList({ payments, credited, unchecked, onRefresh, onAccept, peerPay, loading, identityClient, chain, unavailable, onSendBack }: PaymentListProps) {
   const [receiving, setReceiving] = useState<IncomingPayment>()
   const [confirmed, setConfirmed] = useState<Set<string>>(() => new Set())
   const [received, setReceived] = useState<{ payment: IncomingPayment; previous: boolean }>()
-  const [uncertain, setUncertain] = useState<IncomingPayment>()
+  const [uncertain, setUncertain] = useState<IncomingPayment[]>([])
+  const [retryable, setRetryable] = useState<IncomingPayment>()
   const accepting = useRef(false)
   const [senderDetails, setSenderDetails] = useState<Record<string, ResolvedIdentity>>({})
 
@@ -632,22 +634,35 @@ function PaymentList({ payments, credited, unchecked, onRefresh, onAccept, peerP
     return () => { cancelled = true }
   }, [payments, identityClient, senderDetails])
 
+  useEffect(() => {
+    const creditedOutputs = new Set(credited.map(paymentOutput))
+    const remaining = uncertain.filter(payment => !creditedOutputs.has(paymentOutput(payment)))
+    if (remaining.length !== uncertain.length) setUncertain(remaining)
+    const retryablePoint = retryable && paymentOutput(retryable)
+    if (retryablePoint && creditedOutputs.has(retryablePoint)) setRetryable(undefined)
+  }, [credited, uncertain, retryable])
+
   const accept = async (payment: IncomingPayment, output: string) => {
-    if (!peerPay || accepting.current || loading || unavailable || confirmed.has(output)) return
+    if (!peerPay || accepting.current || loading || unavailable || confirmed.has(output) ||
+        uncertain.some(previous => paymentOutput(previous) === output)) return
     accepting.current = true
     setReceiving(payment)
-    setUncertain(undefined)
+    setRetryable(undefined)
     setReceived(undefined)
     try {
       const result = await onAccept(payment)
       setConfirmed(previous => new Set(previous).add(output))
       setReceived({ payment, previous: result === 'already-received' })
-    } catch {
-      setUncertain(payment)
+    } catch (error) {
+      if (error instanceof PaymentNotImported) setRetryable(payment)
+      else setUncertain(previous => [...previous.filter(item => paymentOutput(item) !== output), payment])
     } finally {
-      await onRefresh()
-      accepting.current = false
-      setReceiving(undefined)
+      try {
+        await onRefresh()
+      } finally {
+        accepting.current = false
+        setReceiving(undefined)
+      }
     }
   }
 
@@ -656,8 +671,8 @@ function PaymentList({ payments, credited, unchecked, onRefresh, onAccept, peerP
   const amountText = (payment: IncomingPayment) => `${payment.token.amount.toLocaleString()} ${chain === 'ttn' ? 'test sats' : 'sats'}`
   const rows = useMemo(() => payments.map(payment => ({ payment, output: paymentOutput(payment) })), [payments])
   const unreadable = rows.some(row => !row.output)
-  const uncertainOutput = uncertain && paymentOutput(uncertain)
-  const pending = rows.filter(row => row.output && !confirmed.has(row.output) && row.output !== uncertainOutput)
+  const uncertainOutputs = new Set(uncertain.map(paymentOutput))
+  const pending = rows.filter(row => row.output && !confirmed.has(row.output) && !uncertainOutputs.has(row.output))
   const earlier = credited.filter(payment => !confirmed.has(paymentOutput(payment)))
 
   return (
@@ -686,7 +701,8 @@ function PaymentList({ payments, credited, unchecked, onRefresh, onAccept, peerP
           {' '}Check your wallet activity. Don’t ask for another payment.
         </Alert>
       )}
-      {uncertain && <Alert severity="warning">{amountText(uncertain)} from {shortKey(uncertain.sender)}. {PEER_PAY_ACCEPTANCE_ERROR_MESSAGE}</Alert>}
+      {retryable && <Alert role="status" severity="info">Payment needs another review. Refresh to check it again.</Alert>}
+      {uncertain.map(payment => <Alert key={paymentOutput(payment)} severity="warning">{amountText(payment)} from {shortKey(payment.sender)}. {PEER_PAY_ACCEPTANCE_ERROR_MESSAGE}</Alert>)}
       {received && (
         <Alert role="status" severity={received.previous ? 'info' : 'success'} sx={{ overflowWrap: 'anywhere' }}>
           {received.previous ? (
@@ -702,7 +718,7 @@ function PaymentList({ payments, credited, unchecked, onRefresh, onAccept, peerP
         </Alert>
       )}
       {pending.length === 0 ? (
-        !earlier.length && !unchecked.length && !uncertain && !unavailable && !unreadable && !received && !loading && <Alert severity="info" sx={{ mt: 1, borderRadius: 2 }}>No incoming payments yet.</Alert>
+        !earlier.length && !unchecked.length && !uncertain.length && !retryable && !unavailable && !unreadable && !received && !loading && <Alert severity="info" sx={{ mt: 1, borderRadius: 2 }}>No incoming payments yet.</Alert>
       ) : (
         <Stack spacing={1.5} mt={1}>
           {pending.map(({ payment: p, output }) => {
@@ -923,6 +939,11 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
   }), [walletClientForPeerPay, environment.chain, adminOriginator, profile, managers?.storageManager])
   const [identity, setIdentity] = useState<{ scope: typeof identityScope; key: string } | null>(null)
   const identityKey = identity?.scope === identityScope ? identity.key : ''
+  // A storage refresh needs a new identity read and payment approval, but
+  // it does not change ownership of the user's unsent recipient and amount.
+  const draftIdentity = identity?.scope.wallet === identityScope.wallet &&
+    identity.scope.chain === identityScope.chain && identity.scope.originator === identityScope.originator &&
+    identity.scope.profile === identityScope.profile ? identity.key : ''
   const [copied, setCopied] = useState('')
   const [returnDraft, setReturnDraft] = useState<{ client: PeerPayClient; sender: string; amount: number }>()
   const draft = returnDraft?.client === peerPay ? returnDraft : undefined
@@ -1101,7 +1122,7 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
           <Box sx={{ p: 3 }}>
             {activeTab === 'send' ? (
               <PaymentForm
-                key={identityKey}
+                key={JSON.stringify([environment.chain, profile ?? draftIdentity])}
                 peerPay={peerPay}
                 messageBoxHost={environment.messageBoxHost}
                 onSent={() => setReturnDraft(undefined)}
