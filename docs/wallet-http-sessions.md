@@ -39,3 +39,24 @@ yield. This prevents a late profile switch from authorizing a different wallet.
 JSON session support requires an SDK release exporting `WalletSessionRegistry`.
 Source tests can qualify a pinned candidate SDK before its publication, but that
 is not native or signed-build qualification.
+
+## Ordinary validation
+
+`npm run test:wallet-browser` starts a temporary loopback Vite server and runs the
+real React provider with the installed SDK, Toolbox wallet, permission manager
+and a disposable IndexedDB wallet. It also exercises independent receipt recovery
+through a guarded permission layer and both completion orders for a stalled inbox
+refresh. The probes use controlled services and empty test wallets. External
+requests are blocked; these checks do not qualify funded or signed native builds.
+
+CI runs Chromium and WebKit after `npm ci`, without an SDK source alias. A missing
+session export or lifecycle failure fails the ordinary validation job. Locally,
+`WALLET_QA_BROWSERS=chromium,webkit` selects both engines and `WALLET_QA_OUTPUT`
+retains a compact JSON result. An installed local Playwright module may be selected
+with `WALLET_QA_PLAYWRIGHT_MODULE` to reuse cached browser capacity; CI uses the
+locked dependency directly. Every browser context, temporary cache and server is
+closed after success or failure.
+
+The candidate staging workflow calls the same complete validation workflow for
+its exact commit before preparing or signing any candidate. Production promotion
+remains a separate action after signed-artifact qualification.

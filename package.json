@@ -31,7 +31,8 @@
     "release": "npm run chaintracks:release-gate && npm run chaintracks:checkpoint && npm version patch --no-git-tag-version && node update-version.js $(node -p \"require('./package.json').version\")",
     "release:minor": "npm run chaintracks:release-gate && npm run chaintracks:checkpoint && npm version minor --no-git-tag-version && node update-version.js $(node -p \"require('./package.json').version\")",
     "release:major": "npm run chaintracks:release-gate && npm run chaintracks:checkpoint && npm version major --no-git-tag-version && node update-version.js $(node -p \"require('./package.json').version\")",
-    "clean": "rm -rf node_modules dist src-tauri/target .vite .cache package-lock.json yarn.lock pnpm-lock.yaml && cd src-tauri && cargo clean || true"
+    "clean": "rm -rf node_modules dist src-tauri/target .vite .cache package-lock.json yarn.lock pnpm-lock.yaml && cd src-tauri && cargo clean || true",
+    "test:wallet-browser": "node scripts/qa/run-wallet-browser.mjs"
   },
   "dependencies": {
     "@bsv/amountinator": "2.1.12",
@@ -75,6 +76,7 @@
     "eslint-plugin-react": "^7.37.5",
     "eslint-plugin-react-hooks": "^7.0.1",
     "fake-indexeddb": "6.2.9",
+    "playwright": "1.64.1",
     "prettier": "^3.6.2",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.46.2",

@@ -3,6 +3,7 @@ name: validate
 on:
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 concurrency:
   group: validate-${{ github.event.pull_request.number || github.ref }}
@@ -20,6 +21,14 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm test
+      - name: Install focused wallet browser engines
+        run: npx --no-install playwright install --with-deps chromium webkit
+      - name: Test mounted wallet and receipt recovery with installed packages
+        timeout-minutes: 5
+        run: npm run test:wallet-browser
+        env:
+          WALLET_QA_BROWSERS: chromium,webkit
+          WALLET_QA_OUTPUT: ${{ runner.temp }}/wallet-browser-results
       - run: npm run test:security
       - run: npm run test:marketing-site
       - name: Test release lineage, encrypted candidates, updater formats and trust policy
@@ -29,7 +38,7 @@ jobs:
           python3 -B scripts/release/test_candidate.py
           python3 -B scripts/release/test_nsis.py
           python3 -B scripts/release/test_native_qa.py
-          node --test scripts/release/test-profile.mjs
+          node --test scripts/release/test-profile.mjs scripts/qa/test-wallet-browser.mjs
       - run: npm audit --audit-level=high
       - name: Build mainnet wallet
         run: npm run build
