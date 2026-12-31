@@ -6,7 +6,7 @@ import { LockingScript, PrivateKey, Transaction, UnlockingScript, type WalletInt
 import type { sdk } from '@bsv/wallet-toolbox-client'
 import { WalletStorageIdb } from '../../../walletStorageIdb'
 import { WalletBackupStorageManager } from '../../../walletStorageConnections'
-import { assertPeerPayAcceptanceSucceeded, receiveOnlyWallet, receivePayment, mergeNotices, paymentOutput, reviewIncomingPayments } from './peerPayAcceptance'
+import { assertPeerPayAcceptanceSucceeded, receiveOnlyWallet, receivePayment, mergeNotices, paymentOutput, reviewIncomingPayments, PaymentNotImported } from './peerPayAcceptance'
 
 describe('PeerPay acceptance result', () => {
   it('accepts a confirmed payment result', () => {
@@ -73,6 +73,40 @@ function receiptFixture() {
 }
 
 describe('PeerPay redelivery after reopening', () => {
+  it('classifies an unreadable preflight as no import and allows review after storage recovers', async () => {
+    const { client, payment, inbox, credit } = receiptFixture()
+    inbox.storage.findOutputs.mockRejectedValueOnce(new Error('Storage unavailable'))
+    await expect(receivePayment(client, payment, inbox)).rejects.toBeInstanceOf(PaymentNotImported)
+    expect(client.acceptPayment).not.toHaveBeenCalled()
+    inbox.storage.findOutputs.mockResolvedValueOnce([]).mockResolvedValueOnce([credit])
+    await expect(receivePayment(client, payment, inbox)).resolves.toBe('received')
+    expect(client.acceptPayment).toHaveBeenCalledExactlyOnceWith(payment)
+  })
+
+  it.each(['owner unavailable', 'owner changed', 'selection changed', 'invalid output'] as const)(
+    'classifies %s before acceptance as no import', async condition => {
+      const { client, payment, inbox } = receiptFixture()
+      if (condition === 'owner unavailable') inbox.storage.getAuth.mockRejectedValueOnce(new Error('Offline'))
+      if (condition === 'owner changed') inbox.storage.getAuth.mockResolvedValueOnce({ userId: 4 }).mockResolvedValue({ userId: 5 })
+      if (condition === 'selection changed') inbox.isCurrent = () => false
+      const candidate = condition === 'invalid output' ? { ...payment, token: { ...payment.token, amount: 30 } } : payment
+      await expect(receivePayment(client, candidate, inbox)).rejects.toBeInstanceOf(PaymentNotImported)
+      expect(client.acceptPayment).not.toHaveBeenCalled()
+      expect(client.acknowledgeMessage).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each(['missing', 'unreadable'] as const)('keeps %s credit uncertain after acceptance starts', async condition => {
+    const { client, payment, inbox } = receiptFixture()
+    inbox.storage.findOutputs.mockResolvedValueOnce([])
+    if (condition === 'missing') inbox.storage.findOutputs.mockResolvedValue([])
+    else inbox.storage.findOutputs.mockRejectedValue(new Error('Storage unavailable'))
+    const error = await receivePayment(client, payment, inbox).catch(error => error)
+    expect(error).toBeInstanceOf(Error)
+    expect(error).not.toBeInstanceOf(PaymentNotImported)
+    expect(client.acceptPayment).toHaveBeenCalledExactlyOnceWith(payment)
+  })
+
   it('keeps distinct live payments under a reused ID and the latest object for the same delivery', () => {
     const { payment } = receiptFixture()
     const other = { ...payment, token: { ...payment.token, outputIndex: 0 } }

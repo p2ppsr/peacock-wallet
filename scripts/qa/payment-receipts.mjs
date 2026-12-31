@@ -4,7 +4,7 @@ import { createElement as h } from 'react';
 import { createRoot } from 'react-dom/client';
 import { LockingScript, PrivateKey, Transaction, UnlockingScript } from '@bsv/sdk';
 import { PaymentList } from '../../src/pages/Dashboard/Transfer/index.tsx';
-import { PaymentNotImported } from '../../src/pages/Dashboard/Transfer/peerPayAcceptance.ts';
+import { PaymentNotImported, receivePayment } from '../../src/pages/Dashboard/Transfer/peerPayAcceptance.ts';
 import { readReceiptAttempts, verifyReceiptAttempt } from '../../src/pages/Dashboard/Transfer/receiptAttempts.ts';
 
 export async function runPaymentReceiptQA(report = () => {}, observe = async () => {}) {
@@ -81,6 +81,40 @@ export async function runPaymentReceiptQA(report = () => {}, observe = async () 
     root.render(h(PaymentList, { ...current, key }));
   }
   try {
+    let preflightAvailable = false;
+    let preflightCommitted = false;
+    let preflightAccepts = 0;
+    const owner = PrivateKey.fromHex('03').toPublicKey().toString();
+    const preflightCredit = {
+      userId: 4, txid: tx.id('hex'), vout: 1, satoshis: 25, senderIdentityKey: payment.sender,
+      ...payment.token.customInstructions,
+    };
+    const preflightClient = { acceptPayment: async () => { preflightAccepts++; preflightCommitted = true; return { paymentResult: { accepted: true } }; } };
+    const preflightInbox = {
+      storage: {
+        getAuth: async () => ({ userId: 4, identityKey: owner }),
+        findOutputs: async () => { if (!preflightAvailable) throw Error('Storage unavailable'); return preflightCommitted ? [preflightCredit] : []; },
+      },
+      isCurrent: () => true,
+    };
+    render({
+      onAccept: candidate => receivePayment(preflightClient, candidate, preflightInbox),
+      onRefresh: async () => { refreshCalls++; },
+    }, 'preflight-unavailable');
+    (await waitFor(accept)).click();
+    await waitFor(() => host.textContent.includes('Payment needs another review.'));
+    check(preflightAccepts === 0 && readReceiptAttempts(localStorage, owner, 'ttn').length === 0 && !host.textContent.includes('Couldn’t confirm receipt'),
+      'a failed storage preflight clears the attempt without claiming an import');
+    preflightAvailable = true;
+    render({ payments: [payment] }, 'preflight-restored');
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const restoredAccept = await waitFor(() => accept() && !accept().disabled && accept());
+    check(!host.textContent.includes('Couldn’t confirm receipt'), 'restored storage after remount offers the original payment for review');
+    restoredAccept.click();
+    await waitFor(() => host.textContent.includes('Received 25 test sats'));
+    check(preflightAccepts === 1 && readReceiptAttempts(localStorage, owner, 'ttn').length === 0,
+      'the recovered original imports once after explicit review');
+    await observe(host);
     render({
       onAccept: async () => {
         acceptCalls++;
@@ -197,7 +231,6 @@ export async function runPaymentReceiptQA(report = () => {}, observe = async () 
     );
     check(!accept(), 'verified credit does not offer another import');
 
-    const owner = PrivateKey.fromHex('03').toPublicKey().toString();
     let localRows = [];
     let storageChecks = 0;
     const storage = {
@@ -279,7 +312,7 @@ export async function runPaymentReceiptQA(report = () => {}, observe = async () 
     finish('received');
     await waitFor(() => host.textContent.includes('Received 25 test sats'));
     check(
-      refreshCalls === 7,
+      refreshCalls === 9,
       'receipt outcomes refresh the owning inbox after each checked operation'
     );
     return { passed: checks.length, checks, acceptCalls, refreshCalls };

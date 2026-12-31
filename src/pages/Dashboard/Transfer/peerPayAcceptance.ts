@@ -151,17 +151,27 @@ const receiving = new Set<string>()
 export async function receivePayment(
   client: Acceptor, payment: IncomingPayment, inbox?: Inbox
 ): Promise<'received' | 'already-received'> {
-  const point = inbox && paymentPoint(payment.token)
+  const point = (() => {
+    try { return inbox && paymentPoint(payment.token) }
+    catch (error) { throw new PaymentNotImported(error instanceof Error ? error.message : undefined) }
+  })()
   const key = point && point.txid + '.' + point.vout
   if (key && receiving.has(key)) throw new Error('This payment is being checked.')
   if (key) receiving.add(key)
   try {
-    const ownerId = inbox && (await inbox.storage.getAuth(true)).userId
-    if (inbox && (!Number.isSafeInteger(ownerId) || ownerId! < 1 || !inbox.isCurrent())) throw new Error('The receiving wallet changed.')
-    if (inbox && await readCredit(inbox, payment, point, ownerId)) {
-      // An ID-only acknowledgement can delete a newer payment even after
-      // a fresh read. Keep the credit and leave its relay notice intact.
-      return 'already-received'
+    let ownerId: number | undefined
+    try {
+      ownerId = inbox && (await inbox.storage.getAuth(true)).userId
+      if (inbox && (!Number.isSafeInteger(ownerId) || ownerId! < 1 || !inbox.isCurrent())) throw new Error('The receiving wallet changed.')
+      if (inbox && await readCredit(inbox, payment, point, ownerId)) {
+        // An ID-only acknowledgement can delete a newer payment even after
+        // a fresh read. Keep the credit and leave its relay notice intact.
+        return 'already-received'
+      }
+    } catch (error) {
+      // Acceptance has not been invoked, so this attempt cannot have
+      // imported anything. Keep genuine post-write uncertainty separate.
+      throw new PaymentNotImported(error instanceof Error ? error.message : undefined)
     }
     try {
       const checkSelection = async () => {

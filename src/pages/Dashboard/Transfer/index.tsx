@@ -1243,11 +1243,14 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
               }, identityKey, attempt)
             }}
             onAccept={payment => {
+              // A concurrent receipt may already be writing. Other route
+              // guards stop before acceptance and are definite no-imports.
+              if (peerPay && accepting.current === peerPay) throw new Error('A payment is being checked.')
               if (!peerPay || currentClient.current !== peerPay || duringRefresh.current ||
-                  accepting.current === peerPay || !showingInbox.current) throw new Error('The receiving wallet changed.')
+                  !showingInbox.current) throw new PaymentNotImported('The receiving wallet changed.')
               const wallet = walletClientForPeerPay
               if (!(wallet instanceof Wallet) || !identityKey || (profile && profile !== identityKey)) {
-                throw new Error('Check the active wallet before receiving.')
+                throw new PaymentNotImported('Check the active wallet before receiving.')
               }
               const storage = wallet.storage
               accepting.current = peerPay
