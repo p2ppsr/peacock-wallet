@@ -1,6 +1,6 @@
 // Disposable data only. Exercises production workers, real browser IDB and crypto.
 import { runPaymentReceiptQA } from './payment-receipts.mjs';
-import { checkPaymentDraftRefresh } from './payment-draft.mjs';
+import { checkPaymentDraftRefresh, checkSavedDraftRecovery } from './payment-draft.mjs';
 import { deleteDB } from 'idb';
 import { createElement as h } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -151,6 +151,7 @@ export async function runWalletPortabilityQA(report) {
     );
     await checkExportFeedback(check);
     await checkPaymentDraftRefresh(check);
+    await checkSavedDraftRecovery(check);
     const receipt = await runPaymentReceiptQA();
     for (const message of receipt.checks) check(true, message);
     report(
