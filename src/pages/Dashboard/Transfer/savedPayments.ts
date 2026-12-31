@@ -1,4 +1,4 @@
-import { Hash, P2PKH, PublicKey, Transaction, Utils, type WalletInterface } from '@bsv/sdk'
+import { Beef, Hash, P2PKH, PublicKey, Transaction, Utils, type WalletInterface } from '@bsv/sdk'
 import { allowedDeliveryHost, resolvePaymentRoute } from './paymentRoute'
 import { normalizeBRC100ByteArray } from '@bsv/sdk/wallet/BRC100ByteEncoding'
 import { decodePeerPayBody, encodePeerPayBody, PeerPayClient, STANDARD_PAYMENT_MESSAGEBOX, type PaymentToken } from '@bsv/message-box-client'
@@ -385,7 +385,42 @@ export async function checkSavedPayment(active: ActivePaymentWallet, store: Stor
   return `Couldn’t match a wallet record. ${checkOriginal}`
 }
 
-/** Read the labelled signed original locally. Never signs or requests a replacement. */
+/** Read existing wallet evidence only. Never signs, broadcasts or fetches a replacement. */
+async function readSignedOriginal(wallet: Wallet, txid: string): Promise<number[]> {
+  try {
+    if (wallet.storage.isActiveStorageProvider()) {
+      return await wallet.storage.runAsStorageProvider(async provider => {
+        const beef = await provider.getBeefForTransaction(txid, { ignoreServices: true, ignoreNewProven: true })
+        if (!beef.isValid()) throw new SavedPaymentError(uncertainPayment)
+        return beef.toBinaryAtomic(txid)
+      })
+    }
+    // StorageClient deliberately does not implement StorageProvider. Its reader
+    // API returns the original signed transaction and retained input evidence.
+    return await wallet.storage.runAsReader(async reader => {
+      const requests = await reader.findProvenTxReqs({ partial: { txid }, paged: { limit: 2 } })
+      const request = requests[0]
+      if (requests.length !== 1 || request.txid !== txid ||
+          !['sending', 'unsent', 'unprocessed', 'unmined', 'callback', 'unconfirmed', 'completed'].includes(request.status)) {
+        throw new SavedPaymentError(uncertainPayment)
+      }
+      const rawTx = normalizeBRC100ByteArray(request.rawTx)
+      const inputs = normalizeBRC100ByteArray(request.inputBEEF)
+      if (!rawTx?.length || !inputs?.length || Transaction.fromBinary(rawTx).id('hex') !== txid) {
+        throw new SavedPaymentError(uncertainPayment)
+      }
+      const beef = Beef.fromBinary(inputs)
+      beef.mergeRawTx(rawTx)
+      if (!beef.isValid()) throw new SavedPaymentError(uncertainPayment)
+      return beef.toBinaryAtomic(txid)
+    })
+  } catch {
+    // Missing, incomplete or unavailable evidence leaves the original reserved.
+    throw new SavedPaymentError(uncertainPayment)
+  }
+}
+
+/** Read the labelled signed original. Never signs or requests a replacement. */
 async function recoverSignedPayment(active: ActivePaymentWallet, store: Store, payment: SavedPayment): Promise<void> {
   if (!(active.wallet instanceof Wallet) || !payment.checkpoint) throw new SavedPaymentError(uncertainPayment)
   const checkpoint = payment.checkpoint
@@ -395,10 +430,7 @@ async function recoverSignedPayment(active: ActivePaymentWallet, store: Store, p
   if (history.totalActions !== 1 || history.actions.length !== 1 || !action.isOutgoing ||
       !action.labels?.includes(label(payment)) || !/^[0-9a-f]{64}$/.test(action.txid) ||
       !['sending', 'unprocessed', 'unproven', 'completed'].includes(action.status)) throw new SavedPaymentError(uncertainPayment)
-  const transaction = await active.wallet.storage.runAsStorageProvider(async provider => {
-    const beef = await provider.getBeefForTransaction(action.txid, { ignoreServices: true, ignoreNewProven: true })
-    return beef.toBinaryAtomic(action.txid)
-  })
+  const transaction = await readSignedOriginal(active.wallet, action.txid)
   await requireWallet(active)
   const tx = Transaction.fromAtomicBEEF(transaction)
   if (tx.id('hex') !== action.txid || templateHash(tx) !== checkpoint.templateHash ||

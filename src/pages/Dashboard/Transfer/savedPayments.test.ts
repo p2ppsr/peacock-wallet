@@ -3,9 +3,9 @@ import { deleteDB } from 'idb'
 import { WalletStorageIdb } from '../../../walletStorageIdb'
 import { WalletBackupStorageManager } from '../../../walletStorageConnections'
 import { allowedDeliveryHost, BSV_DESKTOP_INBOX, parseReceivingLink, receivingLink, resolvePaymentRoute } from './paymentRoute'
-import { KeyDeriver, LockingScript, P2PKH, PrivateKey, Transaction, UnlockingScript, type WalletInterface } from '@bsv/sdk'
+import { Beef, KeyDeriver, LockingScript, P2PKH, PrivateKey, Transaction, UnlockingScript, type WalletInterface } from '@bsv/sdk'
 import { MessageBoxClient, PeerPayClient } from '@bsv/message-box-client'
-import { sdk, Wallet } from '@bsv/wallet-toolbox-client'
+import { sdk, StorageClient, Wallet, type TableProvenTxReq } from '@bsv/wallet-toolbox-client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { isSavedPaymentStorageKey, prepareWalletEnvironmentSwitch, resolveWalletEnvironment } from '../../../config'
 import { checkSavedPayment, deliverSavedPayment, listSavedPayments, SavedPaymentNotSent, sendSavedPayment, type ActivePaymentWallet } from './savedPayments'
@@ -69,6 +69,38 @@ function quoteFixture(commissionPurpose = 'service-charge') {
   const review = vi.fn<NonNullable<ActivePaymentWallet['reviewExactCost']>>(async () => true)
   const run = () => sendSavedPayment({ ...base.active, reviewExactCost: review }, base.store, recipient, amount, id, undefined, base.relay)
   return { ...base, reference, pendingSignActions, abortAction, review, run }
+}
+
+function recoveryRequest(tx: Transaction): TableProvenTxReq {
+  const inputBeef = Beef.fromBinary(tx.toBEEF())
+  inputBeef.removeExistingTxid(tx.id('hex'))
+  return { created_at: new Date(), updated_at: new Date(), provenTxReqId: 1, status: 'unmined',
+    attempts: 1, notified: false, txid: tx.id('hex'), history: '{}', notify: '{}',
+    rawTx: tx.toBinary(), inputBEEF: inputBeef.toBinary() }
+}
+
+// Exercise the published remote contract, including the manager's deliberate
+// rejection of provider-only access. Only the RPC transport is replaced.
+async function remoteRecovery(active: ActivePaymentWallet, requests: TableProvenTxReq[]) {
+  const storageIdentityKey = PrivateKey.fromHex('03').toPublicKey().toString()
+  const remote = new StorageClient(active.wallet, 'https://wallet-storage.invalid')
+  const rpc = vi.spyOn(remote as unknown as { rpcCall: (method: string, params: unknown[]) => Promise<unknown> }, 'rpcCall')
+    .mockImplementation(async (method, params) => {
+      if (method === 'makeAvailable') return { storageIdentityKey, storageName: 'TTN fixture', chain: 'test', dbtype: 'SQLite',
+        maxOutputScript: 10000, created_at: new Date(), updated_at: new Date() }
+      if (method === 'findOrInsertUser') {
+        expect(params).toEqual([active.sender])
+        return { user: { userId: 1, identityKey: active.sender, activeStorage: storageIdentityKey,
+          created_at: new Date(), updated_at: new Date() }, isNew: false }
+      }
+      if (method === 'getCapabilities') return {}
+      if (method === 'findProvenTxReqs') return requests
+      throw new Error(`Unexpected recovery RPC: ${method}`)
+    })
+  const storage = new WalletBackupStorageManager(active.sender)
+  await storage.addWalletStorageProvider(remote)
+  Object.assign(active.wallet, { storage })
+  return { storage, remote, rpc }
 }
 
 describe('saved PeerPay transfers', () => {
@@ -271,13 +303,13 @@ describe('saved PeerPay transfers', () => {
     expect(original).toMatchObject({ state: 'creating', checkpoint: { reference } })
     wallet.listActions.mockResolvedValue({ totalActions: 1, actions: [{ isOutgoing: true,
       labels: [`peacock send ${id}`], txid: signed.id('hex'), status: 'unproven', satoshis: -25, description: 'PeerPay payment', version: 1, lockTime: 0 }] })
-    const getBeefForTransaction = vi.fn(async () => ({ toBinaryAtomic: (txid: string) => {
-      expect(txid).toBe(signed.id('hex'))
-      return signed.toAtomicBEEF()
-    } }))
-    Object.assign(wallet, { storage: { runAsStorageProvider: async (read: (provider: unknown) => Promise<unknown>) => read({ getBeefForTransaction }) } })
+    const { storage, remote, rpc } = await remoteRecovery(active, [recoveryRequest(signed)])
+    expect(remote.isStorageProvider()).toBe(false)
+    await expect(storage.runAsStorageProvider(async (): Promise<void> => undefined)).rejects.toThrow(/does not support/)
     await expect(checkSavedPayment(active, reopened, original)).resolves.toMatch(/Original payment recovered.*same payment/)
-    expect(getBeefForTransaction).toHaveBeenCalledExactlyOnceWith(signed.id('hex'), { ignoreServices: true, ignoreNewProven: true })
+    expect(rpc.mock.calls.filter(([method]) => method === 'findProvenTxReqs')).toEqual([
+      ['findProvenTxReqs', [{ partial: { txid: signed.id('hex') }, paged: { limit: 2 } }]]
+    ])
     const [pending] = listSavedPayments(reopened, active.sender, active.chain)
     expect(pending.state).toBe('pending')
     await deliverSavedPayment(active, reopened, pending, relay)
@@ -308,7 +340,7 @@ describe('saved PeerPay transfers', () => {
     if (failure === 'ambiguous') { history.totalActions = 2; history.actions = [history.actions[0], history.actions[0]] }
     if (failure === 'wrong transaction') history.actions[0].txid = 'ff'.repeat(32)
     wallet.listActions.mockResolvedValue(history)
-    Object.assign(wallet, { storage: { runAsStorageProvider: async (read: (provider: unknown) => Promise<unknown>) => read({ getBeefForTransaction: async () => ({ toBinaryAtomic: () => signed.toAtomicBEEF() }) }) } })
+    await remoteRecovery(active, [recoveryRequest(signed)])
     if (failure === 'profile') wallet.getPublicKey.mockResolvedValueOnce({ publicKey: recipient })
     if (failure === 'network') wallet.getNetwork.mockResolvedValueOnce({ network: 'mainnet' })
     await expect(checkSavedPayment(active, store, original)).rejects.toThrow()
@@ -319,7 +351,8 @@ describe('saved PeerPay transfers', () => {
     await expect(run()).rejects.toThrow(/already saved/)
   })
 
-  it('recovers a lost signing reply by checking its exact local action before allowing delivery', async () => {
+  it.each(['sending', 'unprocessed', 'unproven', 'completed'] as const)
+  ('recovers a lost signing reply from its exact %s action without waiting for confirmation', async status => {
     const { run, active, store, wallet, relay, pendingSignActions, reference } = quoteFixture()
     let originalTx: Transaction
     wallet.signAction.mockImplementationOnce(async () => {
@@ -329,14 +362,92 @@ describe('saved PeerPay transfers', () => {
     })
     await expect(run()).rejects.toThrow(/Don’t pay again/)
     const [original] = listSavedPayments(store, active.sender, active.chain)
-    wallet.listActions.mockResolvedValue({ totalActions: 1, actions: [{ isOutgoing: true, labels: [`peacock send ${id}`], txid: originalTx!.id('hex'), status: 'unproven', satoshis: -25, description: 'PeerPay payment', version: 1, lockTime: 0 }] })
-    Object.assign(wallet, { storage: { runAsStorageProvider: async (read: (provider: unknown) => Promise<unknown>) => read({ getBeefForTransaction: async () => ({ toBinaryAtomic: () => originalTx!.toAtomicBEEF() }) }) } })
+    wallet.listActions.mockResolvedValue({ totalActions: 1, actions: [{ isOutgoing: true, labels: [`peacock send ${id}`], txid: originalTx!.id('hex'), status, satoshis: -25, description: 'PeerPay payment', version: 1, lockTime: 0 }] })
+    const request = recoveryRequest(originalTx!)
+    request.status = status === 'unproven' ? 'unmined' : status
+    await remoteRecovery(active, [request])
     await expect(checkSavedPayment(active, store, original)).resolves.toMatch(/Original payment recovered/)
     const [pending] = listSavedPayments(store, active.sender, active.chain)
     await deliverSavedPayment(active, store, pending, relay)
     expect(wallet.createAction).toHaveBeenCalledOnce()
     expect(wallet.signAction).toHaveBeenCalledOnce()
     expect(relay.sendMessage).toHaveBeenCalledOnce()
+  })
+
+  it.each(['missing', 'ambiguous', 'different request', 'different raw transaction', 'missing inputs',
+    'incomplete inputs', 'txid-only inputs', 'corrupt inputs', 'invalid', 'doubleSpend', 'nosend', 'unknown', 'unavailable'])
+  ('retains the original when remote recovery evidence is %s', async failure => {
+    const { run, active, store, wallet, relay, pendingSignActions, reference } = quoteFixture()
+    const signed = () => {
+      const tx = Transaction.fromAtomicBEEF(pendingSignActions[reference].tx.toAtomicBEEF())
+      tx.inputs[0].unlockingScript = UnlockingScript.fromHex('51')
+      return tx
+    }
+    wallet.signAction.mockRejectedValueOnce(new Error('sign response lost after storage commit'))
+    await expect(run()).rejects.toThrow(/Don’t pay again/)
+    const tx = signed()
+    const [original] = listSavedPayments(store, active.sender, active.chain)
+    wallet.listActions.mockResolvedValue({ totalActions: 1, actions: [{ isOutgoing: true,
+      labels: [`peacock send ${id}`], txid: tx.id('hex'), status: 'unproven', satoshis: -25,
+      description: 'PeerPay payment', version: 1, lockTime: 0 }] })
+    const request = recoveryRequest(tx)
+    const requests = failure === 'missing' ? [] : failure === 'ambiguous' ? [request, { ...request }] : [request]
+    if (failure === 'different request') request.txid = 'ff'.repeat(32)
+    if (failure === 'different raw transaction') {
+      const other = Transaction.fromBinary(tx.toBinary())
+      other.lockTime += 1
+      request.rawTx = other.toBinary()
+    }
+    if (failure === 'missing inputs') request.inputBEEF = undefined
+    if (failure === 'incomplete inputs') request.inputBEEF = new Beef().toBinary()
+    if (failure === 'txid-only inputs') {
+      const inputs = new Beef()
+      inputs.mergeTxidOnly(tx.inputs[0].sourceTransaction!.id('hex'))
+      request.inputBEEF = inputs.toBinary()
+    }
+    if (failure === 'corrupt inputs') request.inputBEEF = [0, 1, 2]
+    if (['invalid', 'doubleSpend', 'nosend', 'unknown'].includes(failure)) request.status = failure as TableProvenTxReq['status']
+    const { rpc } = await remoteRecovery(active, requests)
+    if (failure === 'unavailable') rpc.mockRejectedValueOnce(new Error('storage unavailable'))
+    await expect(checkSavedPayment(active, store, original)).rejects.toThrow(/may have gone through.*Don’t pay again/)
+    expect(listSavedPayments(store, active.sender, active.chain)).toEqual([original])
+    expect(wallet.createAction).toHaveBeenCalledOnce()
+    expect(wallet.signAction).toHaveBeenCalledOnce()
+    expect(relay.sendMessage).not.toHaveBeenCalled()
+    expect(rpc.mock.calls.every(([method]) => ['makeAvailable', 'findOrInsertUser', 'getCapabilities', 'findProvenTxReqs'].includes(method))).toBe(true)
+    await expect(run()).rejects.toThrow(/already saved/)
+  })
+
+  it('also recovers the exact original through the published local provider API', async () => {
+    const { run, active, store, wallet, relay, pendingSignActions, reference } = quoteFixture()
+    wallet.signAction.mockRejectedValueOnce(new Error('sign response lost after storage commit'))
+    await expect(run()).rejects.toThrow(/Don’t pay again/)
+    const tx = Transaction.fromAtomicBEEF(pendingSignActions[reference].tx.toAtomicBEEF())
+    tx.inputs[0].unlockingScript = UnlockingScript.fromHex('51')
+    const [original] = listSavedPayments(store, active.sender, active.chain)
+    wallet.listActions.mockResolvedValue({ totalActions: 1, actions: [{ isOutgoing: true,
+      labels: [`peacock send ${id}`], txid: tx.id('hex'), status: 'unproven', satoshis: -25,
+      description: 'PeerPay payment', version: 1, lockTime: 0 }] })
+    const local = new WalletStorageIdb({ chain: 'test', feeModel: { model: 'sat/kb', value: 1 }, commissionSatoshis: 0 })
+    local.dbName = crypto.randomUUID()
+    try {
+      await local.migrate('Recovery fixture', '1'.repeat(64))
+      await local.insertProvenTxReq(recoveryRequest(tx))
+      const storage = new WalletBackupStorageManager(active.sender)
+      await storage.addWalletStorageProvider(local)
+      Object.assign(wallet, { storage })
+      expect(storage.isActiveStorageProvider()).toBe(true)
+      await expect(checkSavedPayment(active, store, original)).resolves.toMatch(/Original payment recovered/)
+      const [pending] = listSavedPayments(store, active.sender, active.chain)
+      await deliverSavedPayment(active, store, pending, relay)
+      expect(wallet.createAction).toHaveBeenCalledOnce()
+      expect(wallet.signAction).toHaveBeenCalledOnce()
+      expect(relay.sendMessage).toHaveBeenCalledOnce()
+      expect(Transaction.fromAtomicBEEF(JSON.parse(relay.sendMessage.mock.calls[0][0].body).transaction).id('hex')).toBe(tx.id('hex'))
+    } finally {
+      await local.destroy()
+      await deleteDB(local.dbName)
+    }
   })
 
   it('stops before signing if its recovery checkpoint cannot be saved', async () => {
