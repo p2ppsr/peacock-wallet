@@ -28,7 +28,7 @@ async function wait(read, message) {
   throw Error(message);
 }
 
-export async function runOfflineReceiptQA(observe = async () => {}) {
+export async function runOfflineReceiptQA(observe = async () => {}, permissionsForWallet = wallet => ({ underlying: wallet })) {
   const checks = [];
   const check = (value, message) => { if (!value) throw Error(message); checks.push(message); };
   const host = document.body.appendChild(document.createElement('main'));
@@ -56,12 +56,12 @@ export async function runOfflineReceiptQA(observe = async () => {}) {
   const wallet = Object.create(Wallet.prototype);
   Object.defineProperties(wallet, {
     identityKey: { value: owner }, chain: { value: 'ttn' }, storage: { value: storage },
-    getPublicKey: { value: async () => ({ publicKey: owner }) },
+    getPublicKey: { configurable: true, value: async () => ({ publicKey: owner }) },
     internalizeAction: { value: async () => { writes++; throw Error('Unexpected import'); } },
     createAction: { value: async () => { writes++; throw Error('Unexpected signature'); } },
     signAction: { value: async () => { writes++; throw Error('Unexpected signature'); } }
   });
-  const value = { managers: { permissionsManager: { underlying: wallet }, storageManager: storage },
+  const value = { managers: { permissionsManager: permissionsForWallet(wallet), storageManager: storage },
     activeProfile: { identityKey: owner }, adminOriginator: 'disposable-receipt-qa', settings: {}, clients: {},
     environment: resolveWalletEnvironment('ttn') };
   const renderRoute = () => root.render(h(MemoryRouter, { initialEntries: ['/dashboard/payments?tab=receive'] },

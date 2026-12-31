@@ -3,6 +3,8 @@ import { HTTPWalletJSON, PrivateKey, WalletSessionError, WalletSessionRegistry, 
 import { assertWalletSessionEpoch, guardWalletSessionEffects } from './walletSession'
 import { onWalletReady } from './onWalletReady'
 import { WalletPermissionsManager } from '@bsv/wallet-toolbox-client'
+import { clearWalletSessionStorage, prepareWalletEnvironmentSwitch } from './config'
+import { forgetReceiptAttempt, readReceiptAttempts, rememberReceiptAttempt, verifyReceiptAttempt } from './pages/Dashboard/Transfer/receiptAttempts'
 
 const bridge = vi.hoisted(() => ({
   listener: undefined as ((event: { payload: string }) => void) | undefined,
@@ -250,6 +252,37 @@ describe('Peacock real JSON bridge profile sessions', () => {
     expect(response.status).toBe(400)
     expect(response.body.code).toBe('INVALID_REQUEST')
     expect(actionA).not.toHaveBeenCalled()
+  })
+
+  it('preserves an original receipt through session invalidation, network roundtrip and logout', async () => {
+    const values = new Map<string, string>()
+    const store = { getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => { values.set(key, value) },
+      removeItem: (key: string) => { values.delete(key) },
+      key: (index: number) => [...values.keys()][index] ?? null, get length() { return values.size } }
+    const row = { version: 1 as const, output: 'ab'.repeat(32) + '.1', amount: 25, sender: identityB,
+      derivationPrefix: 'cHJlZml4', derivationSuffix: 'c3VmZml4' }
+    rememberReceiptAttempt(store, identityA, 'ttn', row)
+    await attach()
+    const session = await token()
+    prepareWalletEnvironmentSwitch('mainnet', store, { clear() {} })
+    current = { ...current, epoch: 2, network: 'testnet', wallet: makeWallet(actionB, 'testnet') }
+    expect((await start('/createAction', {}, { Origin: origin, 'X-BSV-Wallet-Session': session })).status).toBe(409)
+    prepareWalletEnvironmentSwitch('teratestnet', store, { clear() {} })
+    clearWalletSessionStorage(store, 'teratestnet')
+    expect(readReceiptAttempts(store, identityA, 'ttn')).toEqual([row])
+    expect(readReceiptAttempts(store, identityB, 'ttn')).toEqual([])
+    expect(readReceiptAttempts(store, identityA, 'main')).toEqual([])
+    const findOutputs = vi.fn(async () => [{ userId: 7, txid: 'ab'.repeat(32), vout: 1,
+      satoshis: 25, senderIdentityKey: identityB, derivationPrefix: row.derivationPrefix,
+      derivationSuffix: row.derivationSuffix, spendable: false }])
+    expect(await verifyReceiptAttempt({ storage: { getAuth: async () => ({userId: 7, identityKey: identityA}), findOutputs } as never,
+      isCurrent: () => true }, identityA, row)).toBe(true)
+    forgetReceiptAttempt(store, identityA, 'ttn', row.output)
+    expect(findOutputs).toHaveBeenCalledOnce()
+    expect(readReceiptAttempts(store, identityA, 'ttn')).toEqual([])
+    expect(actionA).not.toHaveBeenCalled()
+    expect(actionB).not.toHaveBeenCalled()
   })
 
   it('requires POST and keeps unsupported negotiation explicit', async () => {

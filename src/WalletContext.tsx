@@ -50,7 +50,7 @@ import {
   type WalletStorageBenchmarkResult
 } from './walletStorageBenchmark'
 
-import React, { useState, useEffect, createContext, useMemo, useCallback, useContext, useRef } from 'react'
+import React, { useState, useEffect, useLayoutEffect, createContext, useMemo, useCallback, useContext, useRef } from 'react'
 import {
   Button,
   Dialog,
@@ -411,17 +411,28 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
   const walletSessionCaptureRef = useRef<WalletSessionCapture>();
   const walletSessionManagerRef = useRef<SimpleWalletManager>();
   const displayedSessionIdentityRef = useRef<string>();
-  const walletSessions = useMemo(() => new WalletSessionRegistry(() => {
+  const captureWalletSession = useCallback(() => {
     const captured = walletSessionCaptureRef.current;
     if (!captured || !walletSessionManagerRef.current?.authenticated ||
         displayedSessionIdentityRef.current !== captured.identityKey) throw new WalletSessionError();
     return captured;
-  }), []);
+  }, []);
+  const walletSessionsRef = useRef<WalletSessionRegistry>();
+  const [walletSessions, setWalletSessions] = useState<WalletSessionRegistry>();
+  useLayoutEffect(() => {
+    const registry = new WalletSessionRegistry(captureWalletSession);
+    walletSessionsRef.current = registry;
+    setWalletSessions(registry);
+    return () => {
+      walletSessionsRef.current = undefined;
+      registry.clear();
+    };
+  }, [captureWalletSession]);
   const invalidateWalletSessions = useCallback(() => {
     walletSessionEpochRef.current += 1;
     walletSessionCaptureRef.current = undefined;
-    walletSessions.clear();
-  }, [walletSessions]);
+    walletSessionsRef.current?.clear();
+  }, []);
   useEffect(() => () => invalidateWalletSessions(), [invalidateWalletSessions]);
   const [settings, setSettings] = useState(DEFAULT_SETTINGS);
   const [settingsLoaded, setSettingsLoaded] = useState(false)
@@ -429,7 +440,10 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
   const recentApps: any[] = []
   const [locationRecovery, setLocationRecovery] = useState<WalletContextValue['locationRecovery']>()
   const [activeProfile, setActiveProfile] = useState<WalletProfile | null>(null)
-  displayedSessionIdentityRef.current = activeProfile?.identityKey
+  useLayoutEffect(() => {
+    displayedSessionIdentityRef.current = activeProfile?.identityKey
+    return () => { displayedSessionIdentityRef.current = undefined }
+  }, [activeProfile?.identityKey])
 
   const [regionCurrencyPromptOpen, setRegionCurrencyPromptOpen] = useState(false)
   const [regionCurrencyPromptSuggested, setRegionCurrencyPromptSuggested] = useState<string>('USD')
