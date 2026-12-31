@@ -637,6 +637,8 @@ export function PaymentList({ payments, credited, unchecked, onRefresh, onAccept
   useEffect(checkAttempts, [checkAttempts])
   const [retryable, setRetryable] = useState<IncomingPayment>()
   const accepting = useRef(false)
+  const refreshingAfterAccept = useRef(false)
+  const [refreshingReceipt, setRefreshingReceipt] = useState(false)
   const [senderDetails, setSenderDetails] = useState<Record<string, ResolvedIdentity>>({})
 
   useEffect(() => {
@@ -691,7 +693,7 @@ export function PaymentList({ payments, credited, unchecked, onRefresh, onAccept
   }, [credited, uncertain, retryable, receiptStore, receiptOwner, chain])
 
   const accept = async (payment: IncomingPayment, output: string) => {
-    if (!receiptOwner || !peerPay || accepting.current || loading || unavailable || receiptError || confirmed.has(output) ||
+    if (!receiptOwner || !peerPay || accepting.current || refreshingAfterAccept.current || loading || unavailable || receiptError || confirmed.has(output) ||
         uncertain.some(previous => previous.output === output)) return
     accepting.current = true
     setReceiving(payment)
@@ -721,11 +723,19 @@ export function PaymentList({ payments, credited, unchecked, onRefresh, onAccept
         } catch { setUncertain(previous => [...previous.filter(item => item.output !== output), attempt]) }
       } else setUncertain(previous => [...previous.filter(item => item.output !== output), attempt])
     } finally {
+      // The wallet attempt and its durable marker are settled. Read-only
+      // recovery can proceed while the relay refresh is still pending.
+      refreshingAfterAccept.current = true
+      setRefreshingReceipt(true)
+      accepting.current = false
+      setReceiving(undefined)
       try {
         await onRefresh()
+      } catch {
+        // Relay failures must not undo the wallet outcome or hide its recovery.
       } finally {
-        accepting.current = false
-        setReceiving(undefined)
+        refreshingAfterAccept.current = false
+        setRefreshingReceipt(false)
       }
     }
   }
@@ -770,12 +780,13 @@ export function PaymentList({ payments, credited, unchecked, onRefresh, onAccept
     <Paper elevation={2} sx={{ p: 2, width: '100%', overflowWrap: 'anywhere', ...receiptLayout }}>
       <Box display="flex" justifyContent="space-between" alignItems="center" flexWrap="wrap" mb={1}>
         <Typography component="h2" variant="h6">Incoming payments</Typography>
-        <Button sx={{ minHeight: 44 }} onClick={() => { checkAttempts(); void onRefresh() }} disabled={loading || !!receiving || !!checking}>
-          Refresh
+        <Button sx={{ minHeight: 44 }} onClick={() => { checkAttempts(); void onRefresh() }} disabled={loading || refreshingReceipt || !!receiving || !!checking}>
+          {refreshingReceipt ? 'Refreshing…' : 'Refresh'}
         </Button>
       </Box>
 
-      {loading && <LinearProgress aria-label="Updating incoming payments" sx={{ mb: 1 }} />}
+      {(loading || refreshingReceipt) && <LinearProgress aria-label="Updating incoming payments" sx={{ mb: 1 }} />}
+      {refreshingReceipt && uncertain.length > 0 && <Typography role="status" variant="body2" sx={{ mb: 1 }}>Updating new payments. You can check the saved payment now.</Typography>}
 
       {receiptError && <Alert severity="warning">{receiptError}</Alert>}
       {unavailable && <Alert severity="warning">Could not check for new payments. Try Refresh.{walletRecordReady && uncertain.length > 0 && ' You can still check the saved payment below.'}</Alert>}
@@ -817,7 +828,7 @@ export function PaymentList({ payments, credited, unchecked, onRefresh, onAccept
           {pending.map(({ payment: p, output }) => {
             const id = String(p.messageId)
             const isAccepting = receiving === p
-            const disableActions = !receiptOwner || !peerPay || Boolean(receiving) || !!checking || loading || unavailable || !!receiptError
+            const disableActions = !receiptOwner || !peerPay || Boolean(receiving) || !!checking || loading || refreshingReceipt || unavailable || !!receiptError
             const sender = senderDetails[p.sender] ?? { identityKey: p.sender }
 
             return (
