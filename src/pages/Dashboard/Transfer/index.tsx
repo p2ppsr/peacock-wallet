@@ -594,10 +594,12 @@ type PaymentListProps = {
   unavailable: boolean
   onSendBack: (payment: IncomingPayment) => void
   receiptOwner: string
+  walletRecordReady: boolean
+  walletRecordScope?: object
   receiptStore?: Storage
 }
 
-export function PaymentList({ payments, credited, unchecked, onRefresh, onAccept, onCheckReceipt, peerPay, loading, identityClient, chain, unavailable, onSendBack, receiptOwner, receiptStore: requestedReceiptStore }: PaymentListProps) {
+export function PaymentList({ payments, credited, unchecked, onRefresh, onAccept, onCheckReceipt, peerPay, loading, identityClient, chain, unavailable, onSendBack, receiptOwner, walletRecordReady, walletRecordScope, receiptStore: requestedReceiptStore }: PaymentListProps) {
   const receiptStore = useMemo(() => {
     if (requestedReceiptStore) return requestedReceiptStore
     try { return typeof localStorage === 'undefined' ? undefined : localStorage }
@@ -607,6 +609,13 @@ export function PaymentList({ payments, credited, unchecked, onRefresh, onAccept
     if (!receiptStore) throw Error('Couldn’t read saved receipt checks. Check your wallet activity before receiving again.')
     return receiptStore
   }
+  const receiptScope = useMemo(() => ({ owner: receiptOwner, chain, store: receiptStore, wallet: walletRecordScope }),
+    [receiptOwner, chain, receiptStore, walletRecordScope])
+  const currentReceiptScope = useRef<typeof receiptScope | null>(null)
+  useLayoutEffect(() => {
+    currentReceiptScope.current = receiptScope
+    return () => { currentReceiptScope.current = null }
+  }, [receiptScope])
   const [receiving, setReceiving] = useState<IncomingPayment>()
   const [confirmed, setConfirmed] = useState<Set<string>>(() => new Set())
   const [received, setReceived] = useState<{ payment: IncomingPayment; previous: boolean }>()
@@ -628,6 +637,8 @@ export function PaymentList({ payments, credited, unchecked, onRefresh, onAccept
   useEffect(checkAttempts, [checkAttempts])
   const [retryable, setRetryable] = useState<IncomingPayment>()
   const accepting = useRef(false)
+  const refreshingAfterAccept = useRef(false)
+  const [refreshingReceipt, setRefreshingReceipt] = useState(false)
   const [senderDetails, setSenderDetails] = useState<Record<string, ResolvedIdentity>>({})
 
   useEffect(() => {
@@ -682,7 +693,7 @@ export function PaymentList({ payments, credited, unchecked, onRefresh, onAccept
   }, [credited, uncertain, retryable, receiptStore, receiptOwner, chain])
 
   const accept = async (payment: IncomingPayment, output: string) => {
-    if (!receiptOwner || !peerPay || accepting.current || loading || unavailable || receiptError || confirmed.has(output) ||
+    if (!receiptOwner || !peerPay || accepting.current || refreshingAfterAccept.current || loading || unavailable || receiptError || confirmed.has(output) ||
         uncertain.some(previous => previous.output === output)) return
     accepting.current = true
     setReceiving(payment)
@@ -712,22 +723,32 @@ export function PaymentList({ payments, credited, unchecked, onRefresh, onAccept
         } catch { setUncertain(previous => [...previous.filter(item => item.output !== output), attempt]) }
       } else setUncertain(previous => [...previous.filter(item => item.output !== output), attempt])
     } finally {
+      // The wallet attempt and its durable marker are settled. Read-only
+      // recovery can proceed while the relay refresh is still pending.
+      refreshingAfterAccept.current = true
+      setRefreshingReceipt(true)
+      accepting.current = false
+      setReceiving(undefined)
       try {
         await onRefresh()
+      } catch {
+        // Relay failures must not undo the wallet outcome or hide its recovery.
       } finally {
-        accepting.current = false
-        setReceiving(undefined)
+        refreshingAfterAccept.current = false
+        setRefreshingReceipt(false)
       }
     }
   }
 
   const checkReceipt = async (attempt: ReceiptAttempt) => {
-    if (!receiptOwner || accepting.current || loading || unavailable || receiptError) return
+    if (!receiptOwner || !walletRecordReady || accepting.current || receiptError || currentReceiptScope.current !== receiptScope) return
     accepting.current = true
     setChecking(attempt.output)
     setCheckAdvice(undefined)
     try {
-      if (await onCheckReceipt(attempt) !== true) {
+      const verified = await onCheckReceipt(attempt)
+      if (currentReceiptScope.current !== receiptScope) return
+      if (verified !== true) {
         setCheckAdvice({ output: attempt.output, message: 'Not yet verified in this wallet. Check Activity. Don’t ask for another payment.' })
         return
       }
@@ -738,6 +759,7 @@ export function PaymentList({ payments, credited, unchecked, onRefresh, onAccept
       notifyWalletActivityCommitted()
       notifyWalletBalanceUpdated()
     } catch {
+      if (currentReceiptScope.current !== receiptScope) return
       setCheckAdvice({ output: attempt.output, message: 'Couldn’t verify the original payment. Check Activity. Don’t ask for another payment.' })
     } finally {
       accepting.current = false
@@ -755,18 +777,19 @@ export function PaymentList({ payments, credited, unchecked, onRefresh, onAccept
   const earlier = credited.filter(payment => !confirmed.has(paymentOutput(payment)))
 
   return (
-    <Paper elevation={2} sx={{ p: 2, width: '100%', overflowWrap: 'anywhere' }}>
+    <Paper elevation={2} sx={{ p: 2, width: '100%', overflowWrap: 'anywhere', ...receiptLayout }}>
       <Box display="flex" justifyContent="space-between" alignItems="center" flexWrap="wrap" mb={1}>
         <Typography component="h2" variant="h6">Incoming payments</Typography>
-        <Button sx={{ minHeight: 44 }} onClick={() => { checkAttempts(); void onRefresh() }} disabled={loading || !!receiving || !!checking}>
-          Refresh
+        <Button sx={{ minHeight: 44 }} onClick={() => { checkAttempts(); void onRefresh() }} disabled={loading || refreshingReceipt || !!receiving || !!checking}>
+          {refreshingReceipt ? 'Refreshing…' : 'Refresh'}
         </Button>
       </Box>
 
-      {loading && <LinearProgress aria-label="Updating incoming payments" sx={{ mb: 1 }} />}
+      {(loading || refreshingReceipt) && <LinearProgress aria-label="Updating incoming payments" sx={{ mb: 1 }} />}
+      {refreshingReceipt && uncertain.length > 0 && <Typography role="status" variant="body2" sx={{ mb: 1 }}>Updating new payments. You can check the saved payment now.</Typography>}
 
       {receiptError && <Alert severity="warning">{receiptError}</Alert>}
-      {unavailable && <Alert severity="warning">Could not check incoming payments. Try Refresh.</Alert>}
+      {unavailable && <Alert severity="warning">Could not check for new payments. Try Refresh.{walletRecordReady && uncertain.length > 0 && ' You can still check the saved payment below.'}</Alert>}
       {unreadable && !unavailable && <Alert severity="warning">Some payments couldn’t be verified. Refresh to check again.</Alert>}
       {earlier.length > 0 && (
         <Alert role="status" severity="info">
@@ -782,7 +805,7 @@ export function PaymentList({ payments, credited, unchecked, onRefresh, onAccept
         </Alert>
       )}
       {retryable && <Alert role="status" severity="info">Payment needs another review. Refresh to check it again.</Alert>}
-      {uncertain.map(payment => <Alert key={payment.output} severity="warning">{payment.amount.toLocaleString()} {chain === 'ttn' ? 'test sats' : 'sats'} from {shortKey(payment.sender)}. {PEER_PAY_ACCEPTANCE_ERROR_MESSAGE} <Button sx={{ minHeight: 44 }} disabled={loading || !!receiving || !!checking || unavailable || !!receiptError} onClick={() => { void checkReceipt(payment) }}>{checking === payment.output ? 'Checking wallet record…' : 'Check wallet record'}</Button>{checkAdvice?.output === payment.output && <Typography role="status">{checkAdvice.message}</Typography>}</Alert>)}
+      {uncertain.map(payment => <Alert key={payment.output} severity="warning"><Typography>{payment.amount.toLocaleString()} {chain === 'ttn' ? 'test sats' : 'sats'} from {shortKey(payment.sender)}. {PEER_PAY_ACCEPTANCE_ERROR_MESSAGE}</Typography><Button sx={{ mt: 1, minHeight: 44, maxWidth: '100%', whiteSpace: 'normal' }} disabled={!receiptOwner || !walletRecordReady || !!receiving || !!checking || !!receiptError} onClick={() => { void checkReceipt(payment) }}>{checking === payment.output ? 'Checking wallet record…' : 'Check wallet record'}</Button>{checkAdvice?.output === payment.output && <Typography role="status">{checkAdvice.message}</Typography>}</Alert>)}
       {verifiedReceipt && <Alert role="status" severity="info">You already received {verifiedReceipt.amount.toLocaleString()} {chain === 'ttn' ? 'test sats' : 'sats'} from {shortKey(verifiedReceipt.sender)} in this wallet. No money moved this time.</Alert>}
       {received && (
         <Alert role="status" severity={received.previous ? 'info' : 'success'} sx={{ overflowWrap: 'anywhere' }}>
@@ -805,7 +828,7 @@ export function PaymentList({ payments, credited, unchecked, onRefresh, onAccept
           {pending.map(({ payment: p, output }) => {
             const id = String(p.messageId)
             const isAccepting = receiving === p
-            const disableActions = !receiptOwner || !peerPay || Boolean(receiving) || !!checking || loading || unavailable || !!receiptError
+            const disableActions = !receiptOwner || !peerPay || Boolean(receiving) || !!checking || loading || refreshingReceipt || unavailable || !!receiptError
             const sender = senderDetails[p.sender] ?? { identityKey: p.sender }
 
             return (
@@ -1018,6 +1041,11 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
     wallet: walletClientForPeerPay, chain: environment.chain, originator: adminOriginator, profile,
     storage: managers?.storageManager,
   }), [walletClientForPeerPay, environment.chain, adminOriginator, profile, managers?.storageManager])
+  const currentIdentityScope = useRef<typeof identityScope | null>(null)
+  useLayoutEffect(() => {
+    currentIdentityScope.current = identityScope
+    return () => { currentIdentityScope.current = null }
+  }, [identityScope])
   const [identity, setIdentity] = useState<{ scope: typeof identityScope; key: string } | null>(null)
   const identityKey = identity?.scope === identityScope ? identity.key : ''
   // A storage refresh needs a new identity read and payment approval, but
@@ -1225,20 +1253,27 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
           <PaymentList
             key={JSON.stringify([environment.chain, profile ?? draftIdentity])}
             receiptOwner={profile ?? draftIdentity}
+            walletRecordScope={identityScope}
+            walletRecordReady={walletClientForPeerPay instanceof Wallet && !!identityKey &&
+              (!profile || profile === identityKey) && walletClientForPeerPay.identityKey === identityKey &&
+              walletClientForPeerPay.chain === environment.chain &&
+              walletClientForPeerPay.storage === identityScope.storage}
             payments={inReceive ? reviewed?.pending ?? [] : []}
             credited={reviewed?.credited ?? []}
             unchecked={reviewed?.uncertain ?? []}
             onRefresh={fetchPayments}
             onCheckReceipt={attempt => {
               const wallet = walletClientForPeerPay
-              if (!peerPay || currentClient.current !== peerPay || !(wallet instanceof Wallet) ||
-                  !identityKey || (profile && profile !== identityKey) || !showingInbox.current) {
+              if (accepting.current) throw new Error('A payment is being checked.')
+              if (!(wallet instanceof Wallet) || currentIdentityScope.current !== identityScope ||
+                  !identityKey || (profile && profile !== identityKey) || activeTab !== 'receive' ||
+                  wallet.storage !== identityScope.storage || wallet.chain !== environment.chain) {
                 throw new Error('Check the active wallet before receiving.')
               }
               const storage = wallet.storage
               return verifyReceiptAttempt({
                 storage,
-                isCurrent: () => currentClient.current === peerPay && wallet.storage === storage &&
+                isCurrent: () => currentIdentityScope.current === identityScope && wallet.storage === storage &&
                   wallet.identityKey === identityKey && wallet.chain === environment.chain
               }, identityKey, attempt)
             }}

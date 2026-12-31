@@ -77,6 +77,7 @@ function shouldPreserveAcrossEnvironmentSwitch(key: string): boolean {
   return key.startsWith('peacock.wallet-') ||
     key.startsWith('peacock.device-backup-preferences.v1.') ||
     /^peacock:(mainnet|teratestnet):wallet:v1:/.test(key) ||
+    isReceiptAttemptStorageKey(key) ||
     LEGACY_MAINNET_UNLOCK_KEYS.has(key) ||
     NETWORK_INDEPENDENT_STORAGE_KEYS.has(key)
 }
@@ -181,6 +182,41 @@ export function savedPaymentStoragePrefix(sender: string, chain: WalletChain): s
 export function isSavedPaymentStorageKey(key: string): boolean {
   return Object.values(ENVIRONMENTS).some(environment =>
     key.startsWith(walletEnvironmentStorageKey(SAVED_PAYMENT_PREFIX, environment.name)))
+}
+
+/** Pending receipt checks remain recoverable after logout and environment changes.
+ * Readers still require the exact receiving identity and chain. */
+export function isReceiptAttemptStorageKey(key: string): boolean {
+  return /^peacock:receipt-attempt:v1:(main|ttn):(02|03)[a-f0-9]{64}:/i.test(key)
+}
+
+/** Clear only the current session; retain durable payment recovery journals. */
+export function clearWalletSessionStorage(
+  storage: WalletEnvironmentSwitchStorage,
+  environmentName: WalletEnvironmentName = ACTIVE_WALLET_ENVIRONMENT.name
+): void {
+  const activeEnvironmentPrefix = walletEnvironmentStoragePrefix(environmentName)
+  const preserveLegacyMainnetUnlock = environmentName !== 'mainnet'
+  const keys: string[] = []
+  for (let index = 0; index < storage.length; index++) {
+    const key = storage.key(index)
+    if (key) keys.push(key)
+  }
+  // Remove in place: clearing and rewriting can lose retained recovery data if a write fails.
+  for (const key of keys) {
+    const belongsToAnotherEnvironment = key.startsWith('peacock:') &&
+      key.includes(':wallet:v1:') && !key.startsWith(activeEnvironmentPrefix)
+    const isLegacyMainnetUnlock = preserveLegacyMainnetUnlock && LEGACY_MAINNET_UNLOCK_KEYS.has(key)
+    const keep = key.startsWith('peacock.wallet-') ||
+      key.startsWith('peacock.device-backup-preferences.v1') ||
+      isSavedPaymentStorageKey(key) ||
+      isReceiptAttemptStorageKey(key) ||
+      key === WALLET_ENVIRONMENT_STORAGE_KEY ||
+      key.startsWith('uw_region_currency_prompted_v1:') ||
+      key.startsWith('uw_first_login_done_v1:') ||
+      belongsToAnotherEnvironment || isLegacyMainnetUnlock
+    if (!keep) storage.removeItem(key)
+  }
 }
 
 /**
