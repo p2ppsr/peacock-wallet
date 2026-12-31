@@ -11,7 +11,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  quality:
+    if: github.repository == 'p2ppsr/peacock-wallet' && github.ref == 'refs/heads/master'
+    # A local reusable workflow validates the same commit this run would stage.
+    uses: ./.github/workflows/validate.yml
   prepare-release:
+    needs: quality
     if: github.repository == 'p2ppsr/peacock-wallet' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     outputs:

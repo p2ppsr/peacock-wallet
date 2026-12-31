@@ -1,6 +1,7 @@
 import copy
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -114,6 +115,40 @@ class ReleaseTests(unittest.TestCase):
         ordered = ["fetch windows-unsigned", "--check-config", "Azure/login@", "Azure/artifact-signing-action@",
                    "verify-windows.ps1", "signer sign", "verify-updater-artifacts.mjs", "seal windows-signed"]
         self.assertEqual([signing.index(item) for item in ordered], sorted(signing.index(item) for item in ordered))
+
+    def test_stage_requires_same_commit_full_validation_before_signing(self):
+        workflows = Path(".github/workflows")
+        stage = (workflows / "release.yml").read_text()
+        validation = (workflows / "validate.yml").read_text()
+
+        def job(name):
+            match = re.search(r"^  " + re.escape(name) + r":\n(.*?)(?=^  [a-z][a-z0-9-]*:|\Z)",
+                              stage, re.MULTILINE | re.DOTALL)
+            self.assertIsNotNone(match, "Missing staging job: " + name)
+            return match.group(1)
+
+        quality = job("quality")
+        self.assertIn("uses: ./.github/workflows/validate.yml", quality)
+        self.assertIn("github.ref == 'refs/heads/master'", quality)
+        self.assertNotIn("secrets: inherit", quality)
+        # A local reusable workflow uses the caller's source; do not select a
+        # different branch, weaker job or successful run from another commit.
+        self.assertNotRegex(quality, r"(?m)^    (with|steps):")
+        self.assertIn("  workflow_call:", validation)
+        self.assertIn("  web:", validation)
+        self.assertIn("  native:", validation)
+        for required in ("npm run lint", "npm test", "npm run test:security", "npm run test:marketing-site",
+                         "npm run build", "cargo check --locked", "cargo test --locked"):
+            self.assertIn(required, validation)
+        self.assertIn("needs: quality", job("prepare-release"))
+        self.assertNotIn("always()", job("prepare-release"))
+        # No installer or signing stage may run independently of the version
+        # decision, whose prerequisite must have succeeded.
+        for name in ("stage-native", "stage-windows"):
+            scoped = job(name)
+            self.assertIn("needs: prepare-release", scoped)
+            self.assertIn("needs.prepare-release.outputs.stage == 'true'", scoped)
+            self.assertNotIn("always()", scoped.split("    steps:", 1)[0])
 
     def test_signed_source_lineage_requires_exact_unsigned_reference(self):
         root = self.root / "unsigned"
