@@ -1,6 +1,9 @@
-import { WalletError } from '@bsv/sdk';
+import { WalletError, WalletSessionError } from '@bsv/sdk';
 
 export function walletErrorBody(error: unknown): Record<string, unknown> {
+  if (error instanceof WalletSessionError) {
+    return { code: error.code, message: error.message };
+  }
   const json = WalletError.unknownToJson(error);
   let body: Record<string, unknown>;
   try {

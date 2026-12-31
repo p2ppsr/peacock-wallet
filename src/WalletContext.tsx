@@ -3,6 +3,7 @@ import { reconnectLocations } from './walletPrimaryChange'
 import { WALLET_ACTIVITY_COMMITTED_EVENT } from './walletBalanceEvents'
 import { InactiveWalletLocationError, requireActiveLocation } from './walletLocationError'
 import { authenticatedWalletProfile } from './authenticatedWalletProfile'
+import { assertWalletSessionEpoch, guardWalletSessionEffects } from './walletSession'
 import { reviewFundedPermissionChanges } from './permissionFeeConsent'
 import { automaticBackupPlan, DEVICE_BACKUP_PREFERENCES_KEY, loadDeviceBackupPreferences, saveDeviceBackupPreferences, resolveBackupPreferences, reconcileBackupPreferences, missingPreferredBackups, type DeviceBackupPreferences, type ResolvedBackupPreferences } from './walletStoragePreferences'
 import { invoke } from '@tauri-apps/api/core'
@@ -78,6 +79,9 @@ import {
   PrivateKey,
   Utils,
   WalletInterface,
+  WalletSessionRegistry,
+  WalletSessionError,
+  type WalletSessionCapture,
   CachedKeyDeriver,
 } from '@bsv/sdk'
 import type { IdentityClient, RegistryClient } from '@bsv/sdk'
@@ -405,12 +409,29 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
   onWalletReady
 }) => {
   const [managers, setManagers] = useState<ManagerState>({});
+  const walletSessionEpochRef = useRef(0);
+  const walletSessionCaptureRef = useRef<WalletSessionCapture>();
+  const walletSessionManagerRef = useRef<SimpleWalletManager>();
+  const displayedSessionIdentityRef = useRef<string>();
+  const walletSessions = useMemo(() => new WalletSessionRegistry(() => {
+    const captured = walletSessionCaptureRef.current;
+    if (!captured || !walletSessionManagerRef.current?.authenticated ||
+        displayedSessionIdentityRef.current !== captured.identityKey) throw new WalletSessionError();
+    return captured;
+  }), []);
+  const invalidateWalletSessions = useCallback(() => {
+    walletSessionEpochRef.current += 1;
+    walletSessionCaptureRef.current = undefined;
+    walletSessions.clear();
+  }, [walletSessions]);
+  useEffect(() => () => invalidateWalletSessions(), [invalidateWalletSessions]);
   const [settings, setSettings] = useState(DEFAULT_SETTINGS);
   const [settingsLoaded, setSettingsLoaded] = useState(false)
   const adminOriginator = ADMIN_ORIGINATOR;
   const recentApps: any[] = []
   const [locationRecovery, setLocationRecovery] = useState<WalletContextValue['locationRecovery']>()
   const [activeProfile, setActiveProfile] = useState<WalletProfile | null>(null)
+  displayedSessionIdentityRef.current = activeProfile?.identityKey
 
   const [regionCurrencyPromptOpen, setRegionCurrencyPromptOpen] = useState(false)
   const [regionCurrencyPromptSuggested, setRegionCurrencyPromptSuggested] = useState<string>('USD')
@@ -1405,6 +1426,8 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
     privilegedKeyManager: PrivilegedKeyManager
   ): Promise<any> => {
     if (storageProfileChangingRef.current) throw new Error('A wallet profile switch is already in progress')
+    invalidateWalletSessions()
+    const sessionEpoch = walletSessionEpochRef.current
     storageProfileChangingRef.current = true
     if (storageOperationRef.current) {
       storageOperationCancelRequestedRef.current = true
@@ -1586,7 +1609,19 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
 
       // Setup permissions with advanced configuration
       const permissionConfig = getPermissionConfigForMode();
-      const permissionsManager = new WalletPermissionsManager(wallet, adminOriginator, permissionConfig);
+      let sessionActivated = false;
+      const sessionNetwork = chain === 'main' ? 'mainnet' : 'testnet';
+      // Permission approval may await user input. Recheck at the concrete raw
+      // wallet boundary before the permission layer can perform an effect.
+      const guardedWallet = guardWalletSessionEffects(wallet, () => {
+        assertWalletSessionEpoch(sessionEpoch, walletSessionEpochRef.current);
+        if (!sessionActivated) return;
+        const captured = walletSessionCaptureRef.current;
+        if (!walletSessionManagerRef.current?.authenticated || !captured || captured.wallet !== sessionWallet ||
+            captured.epoch !== sessionEpoch || captured.identityKey !== keyDeriver.identityKey ||
+            captured.network !== sessionNetwork) throw new WalletSessionError();
+      });
+      const permissionsManager = new WalletPermissionsManager(guardedWallet, adminOriginator, permissionConfig);
 
       if (protocolPermissionCallback) {
         permissionsManager.bindCallback('onProtocolPermissionRequested', protocolPermissionCallback);
@@ -1716,6 +1751,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
         };
       }
 
+      assertWalletSessionEpoch(sessionEpoch, walletSessionEpochRef.current);
       // Store in window for debugging
       reviewFundedPermissionChanges(permissionsManager);
       (window as any).permissionsManager = permissionsManager;
@@ -1727,6 +1763,14 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
       storageConfigRef.current = reconciledConfig
       setStorageConfig(reconciledConfig)
       setStorageOperation({ busy: false, progress: [] })
+      const sessionWallet = new RequestInterceptorWallet(
+        permissionsManager, Utils.toBase64(Utils.toArray(keyDeriver.identityKey, 'hex')),
+        async (profile, origin) => { await updateRecentApp(profile, origin) }, localStorage
+      );
+      walletSessionCaptureRef.current = {
+        wallet: sessionWallet, identityKey: keyDeriver.identityKey, network: sessionNetwork, epoch: sessionEpoch
+      };
+      sessionActivated = true;
       setManagers(m => ({ ...m, ...newManagers }));
 
       return permissionsManager;
@@ -1746,6 +1790,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
   }, [
     createWalletStorageProvider,
     refreshStorageProviders,
+    invalidateWalletSessions,
     selectedNetwork,
     selectedStorageUrl,
     adminOriginator,
@@ -1993,6 +2038,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
     throwIfStorageOperationCancelled()
     if (signal?.aborted) throw new PortabilityError('cancelled')
     const commit = async () => {
+      invalidateWalletSessions()
       report('Selecting the restored working copy and restarting…')
       await invoke('set_wallet_bridge_accepts_requests', { accepts: false })
       commitArchiveActivation(localStorage, prepared)
@@ -2002,7 +2048,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
     }
     if (managers.storageConnections) await managers.storageConnections.manager.closeForRestore(commit)
     else await commit()
-  }, progress), [managers.storageConnections, runStorageOperation, selectedNetwork, throwIfStorageOperationCancelled])
+  }, progress), [managers.storageConnections, runStorageOperation, selectedNetwork, throwIfStorageOperationCancelled, invalidateWalletSessions])
 
   const runLocalStorageBenchmark = useCallback(async (
     progress?: (message: string) => void,
@@ -2275,6 +2321,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
     ) {
       try {
         const walletManager = new SimpleWalletManager(adminOriginator, buildWallet);
+        walletSessionManagerRef.current = walletManager;
 
         // Store in window for debugging
         (window as any).walletManager = walletManager;
@@ -2467,6 +2514,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
   }, [markRegionCurrencyPrompted, regionCurrencyPromptSuggested, settings, updateSettings])
 
   const logout = useCallback(async () => {
+    invalidateWalletSessions()
     storageProfileChangingRef.current = true
     if (storageOperationRef.current) {
       storageOperationCancelRequestedRef.current = true
@@ -2502,7 +2550,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
 
     setSnapshotLoaded(false);
     storageProfileChangingRef.current = false
-  }, [managers.storageConnections]);
+  }, [managers.storageConnections, invalidateWalletSessions]);
 
   useEffect(() => {
     let current = true
@@ -2679,6 +2727,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
       try {
         const interceptorWallet = new RequestInterceptorWallet(wallet, encodedProfileId, updateRecentAppWrapper, localStorage);
         const inspector: WalletBridgeInspector = {
+          walletSessions,
           getPermissionBaseline: async (originator: string) => {
             const permissionsManager = permissionsManagerRef.current
             if (!permissionsManager) {
@@ -2737,6 +2786,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
     managers?.walletManager?.authenticated,
     activeProfile?.id,
     getActivePromptSummary,
+    walletSessions,
     onWalletReady,
     warmStorageConnection
   ])
