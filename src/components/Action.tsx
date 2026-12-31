@@ -37,6 +37,28 @@ interface ActionProps {
 // A transaction can be recorded before its incoming credit exists. Both
 // spent and spendable outputs count as received, never as a live balance.
 function activitySummary({ status, txid, isOutgoing, amount, outputs }: Pick<ActionProps, 'status' | 'txid' | 'isOutgoing' | 'amount' | 'outputs'>) {
+  // The recorded lifecycle state takes precedence over a projected amount.
+  // A positive incoming amount alone cannot establish a successful receipt.
+  if (status === 'failed') return {
+    label: 'Failed',
+    detail: 'This wallet marked the original transaction as failed. Check its record and the recipient before trying another payment.'
+  }
+  if (status === 'unprocessed') return {
+    label: 'Processing',
+    detail: 'Refresh activity to check the original transaction. Don’t send again.'
+  }
+  if (status === 'nosend') return {
+    label: 'Held by wallet',
+    detail: 'Saved without sending. Check the original action before releasing it or creating another payment.'
+  }
+  if (status === 'unsigned') return { label: 'Unsigned', detail: 'This record has no signature. Check your wallet before trying again.' }
+  if (status === 'nonfinal') return {
+    label: 'Not final',
+    detail: 'The original transaction is not ready to send. Check its record before trying another payment.'
+  }
+  if (status === 'sending') return {
+    label: 'Sending', detail: 'Your wallet is submitting the original transaction. Check its outcome before paying again.'
+  }
   const accepted = (status === 'unproven' || status === 'completed') && /^[a-f0-9]{64}$/i.test(txid)
   if (accepted && isOutgoing) {
     return { label: 'Submitted', detail: 'This record doesn’t show whether the recipient accepted. Check with them before paying again.' }
@@ -52,9 +74,8 @@ function activitySummary({ status, txid, isOutgoing, amount, outputs }: Pick<Act
     return { label: 'Check receipt', detail: 'Open Payments → Receive and refresh. Check the sender and amount before accepting. Don’t request another payment.' }
   }
   if (accepted && isOutgoing === false) return { label: 'Recorded' }
-  if (status === 'unsigned') return { label: 'Unsigned', detail: 'This record has no signature. Check your wallet before trying again.' }
   return {
-    label: status === 'sending' ? 'Sending' : 'Check status',
+    label: 'Check status',
     detail: 'Refresh activity and check with the recipient before paying again.',
   }
 }

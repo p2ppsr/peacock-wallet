@@ -45,8 +45,9 @@ describe('wallet activity status and recovery', () => {
 
   it('keeps the safe next step visible when the wallet cannot establish the outcome', () => {
     const activity = render([{ ...outgoing, status: 'failed', description: 'Payment failed' }])
-    expect(activity).toContain('Check status')
-    expect(activity).not.toMatch(/submitted|failed|payment sent/i)
+    expect(activity).toContain('Failed')
+    expect(activity).toContain('Check its record and the recipient before trying another payment.')
+    expect(activity).not.toMatch(/submitted|payment sent/i)
     expect(render([{ ...outgoing, status: 'sending' }])).toContain('Sending')
     expect(render([{ ...outgoing, txid: '' }])).toContain('Check status')
     expect(render([outgoing], 'Showing older activity')).toContain('Showing older activity')

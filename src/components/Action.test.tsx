@@ -2,7 +2,7 @@ import { createContext } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createTheme, ThemeProvider } from '@mui/material/styles'
 import { describe, expect, it, vi } from 'vitest'
-import type { WalletActionInput, WalletActionOutput } from '@bsv/sdk'
+import type { WalletAction, WalletActionInput, WalletActionOutput } from '@bsv/sdk'
 import AmountDisplay from './AmountDisplay'
 import Action from './Action'
 import { WalletContext } from '../WalletContext'
@@ -47,5 +47,40 @@ describe('amounts inside an existing control', () => {
     </ThemeProvider>)
     expect(result).toContain(expected)
     expect(result.match(/<button/g)).toHaveLength(1)
+  })
+})
+
+
+describe('recorded payment lifecycle outcomes', () => {
+  const output = { basket: 'default', spendable: true, outputIndex: 0, satoshis: 31 } as WalletActionOutput
+  function renderStatus(status: WalletAction['status'], isOutgoing: boolean) {
+    const markup = renderToStaticMarkup(<ThemeProvider theme={createTheme()}>
+      <WalletContext.Provider value={{ network: 'teratestnet', settings: { currency: '' } } as never}>
+        <Action txid={'ab'.repeat(32)} amount={isOutgoing ? -31 : 31} description="Payment received"
+          outputs={[output]} status={status} isOutgoing={isOutgoing} isExpanded />
+      </WalletContext.Provider>
+    </ThemeProvider>)
+    return markup.replace(/<style[\s\S]*?<\/style>/g, '').replace(/<\/?[^>]+>/g, ' ').replace(/\s+/g, ' ')
+  }
+  it.each([
+    ['failed', 'Failed', 'Check its record and the recipient before trying another payment.'],
+    ['unprocessed', 'Processing', 'Refresh activity to check the original transaction. Don’t send again.'],
+    ['nosend', 'Held by wallet', 'Saved without sending.'],
+    ['unsigned', 'Unsigned', 'This record has no signature.'],
+    ['nonfinal', 'Not final', 'The original transaction is not ready to send.'],
+    ['sending', 'Sending', 'Your wallet is submitting the original transaction.'],
+  ] as const)('shows %s before a projected incoming credit or outgoing delivery', (status, label, advice) => {
+    for (const outgoing of [false, true]) {
+      const text = renderStatus(status, outgoing)
+      expect(text).toContain(label)
+      expect(text.toLowerCase()).toContain(advice.toLowerCase())
+      expect(text).not.toMatch(/Credited|Submitted|Check receipt|Open Payments|\+31/)
+    }
+  })
+  it.each(['unproven', 'completed'] as const)('keeps %s submission distinct from recipient acceptance', status => {
+    expect(renderStatus(status, true)).toContain('Submitted')
+    expect(renderStatus(status, true)).toContain('doesn’t show whether the recipient accepted')
+    expect(renderStatus(status, true)).not.toMatch(/Delivered|Confirmed|Wait for/)
+    expect(renderStatus(status, false)).toContain('Credited +31 test sats')
   })
 })
