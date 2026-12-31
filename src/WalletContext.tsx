@@ -4,7 +4,7 @@ import { WALLET_ACTIVITY_COMMITTED_EVENT } from './walletBalanceEvents'
 import { InactiveWalletLocationError, requireActiveLocation } from './walletLocationError'
 import { authenticatedWalletProfile } from './authenticatedWalletProfile'
 import { reviewFundedPermissionChanges } from './permissionFeeConsent'
-import { automaticBackupPlan, DEVICE_BACKUP_PREFERENCES_KEY, loadDeviceBackupPreferences, saveDeviceBackupPreferences, resolveBackupPreferences, reconcileBackupPreferences, missingPreferredBackups, type DeviceBackupPreferences, type ResolvedBackupPreferences } from './walletStoragePreferences'
+import { automaticBackupPlan, loadDeviceBackupPreferences, saveDeviceBackupPreferences, resolveBackupPreferences, reconcileBackupPreferences, missingPreferredBackups, type DeviceBackupPreferences, type ResolvedBackupPreferences } from './walletStoragePreferences'
 import { invoke } from '@tauri-apps/api/core'
 import { PortabilityError, type ArchiveSource } from './walletPortability'
 import { runPortabilityWorker } from './walletPortabilityClient'
@@ -88,10 +88,8 @@ import {
   ACTIVE_WALLET_ENVIRONMENT,
   DEFAULT_STORAGE_URL,
   ADMIN_ORIGINATOR,
-  WALLET_ENVIRONMENT_STORAGE_KEY,
   getWalletEnvironmentStorageItem,
-  isSavedPaymentStorageKey,
-  walletEnvironmentStoragePrefix,
+  clearWalletSessionStorage,
   type WalletEnvironment,
 } from './config'
 import { deriveDefaultFiatCurrencyFromNavigator, getCurrencyDisplayName } from './utils/currency'
@@ -2476,24 +2474,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
     storageConnectionWarmerRef.current?.clear()
     storageConnectionWarmerRef.current = undefined
     if (managers.storageConnections) await managers.storageConnections.manager.closeForRestore(async () => {})
-    const activeEnvironmentPrefix = walletEnvironmentStoragePrefix()
-    const preserveLegacyMainnetUnlock = ACTIVE_WALLET_ENVIRONMENT.name !== 'mainnet'
-    // Remove session keys in place. Clearing and rewriting could lose retained
-    // recovery bindings or other environments if a quota/write failure occurs.
-    for (const key of Object.keys(localStorage)) {
-      const belongsToAnotherEnvironment = key.startsWith('peacock:') &&
-        key.includes(':wallet:v1:') && !key.startsWith(activeEnvironmentPrefix)
-      const isLegacyMainnetUnlock = preserveLegacyMainnetUnlock &&
-        ['snap', 'primaryKeyHex', 'mnemonic12'].includes(key)
-      const keep = key.startsWith('peacock.wallet-') ||
-        key.startsWith(DEVICE_BACKUP_PREFERENCES_KEY) ||
-        isSavedPaymentStorageKey(key) ||
-        key === WALLET_ENVIRONMENT_STORAGE_KEY ||
-        key.startsWith('uw_region_currency_prompted_v1:') ||
-        key.startsWith('uw_first_login_done_v1:') ||
-        belongsToAnotherEnvironment || isLegacyMainnetUnlock
-      if (!keep) localStorage.removeItem(key)
-    }
+    clearWalletSessionStorage(localStorage)
     // Reset manager state
     setManagers({});
 

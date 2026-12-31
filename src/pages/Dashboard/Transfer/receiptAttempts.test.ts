@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
+import { clearWalletSessionStorage, prepareWalletEnvironmentSwitch, savedPaymentStoragePrefix } from '../../../config'
 import { readReceiptAttempts, rememberReceiptAttempt, forgetReceiptAttempt, verifyReceiptAttempt } from './receiptAttempts'
 const owner = '02'+'11'.repeat(32), sender='03'+'22'.repeat(32), output='ab'.repeat(32)+'.1'
 function fixture() {
@@ -99,5 +100,47 @@ describe('read-only verification of an unresolved original receipt', () => {
     const store = fixture()
     rememberReceiptAttempt(store, owner, 'ttn', legacy)
     expect(readReceiptAttempts(store, owner, 'ttn')).toEqual([legacy])
+  })
+})
+
+
+describe('receipt recovery survives session cleanup', () => {
+  const row = { version: 1 as const, sender, output, amount: 25, derivationPrefix: 'cHJlZml4', derivationSuffix: 'c3VmZml4' }
+  const other = { ...row, output: 'cd'.repeat(32) + '.0', amount: 50 }
+  const credit = { userId: 7, txid: 'ab'.repeat(32), vout: 1, satoshis: 25, senderIdentityKey: sender, derivationPrefix: row.derivationPrefix, derivationSuffix: row.derivationSuffix, spendable: false }
+
+  it.each(['environment-switch', 'mainnet-logout', 'teratestnet-logout'] as const)('retains an uncertain original after %s and verifies it read-only after remount', async cleanup => {
+    const store = fixture()
+    rememberReceiptAttempt(store, owner, 'ttn', row)
+    rememberReceiptAttempt(store, owner, 'main', other)
+    rememberReceiptAttempt(store, sender, 'ttn', other)
+    const outgoing = savedPaymentStoragePrefix(owner, 'ttn') + 'original'
+    store.setItem(outgoing, 'signed-original')
+    if (cleanup === 'environment-switch') {
+      prepareWalletEnvironmentSwitch('mainnet', store)
+      prepareWalletEnvironmentSwitch('teratestnet', store)
+    } else {
+      clearWalletSessionStorage(store, cleanup === 'mainnet-logout' ? 'mainnet' : 'teratestnet')
+    }
+    // A fresh view only sees its own chain and receiving identity.
+    expect(readReceiptAttempts(store, owner, 'ttn')).toEqual([row])
+    expect(readReceiptAttempts(store, owner, 'main')).toEqual([other])
+    expect(readReceiptAttempts(store, sender, 'ttn')).toEqual([other])
+    expect(readReceiptAttempts(store, sender, 'main')).toEqual([])
+    expect(store.getItem(outgoing)).toBe('signed-original')
+    const storage = {
+      getAuth: vi.fn(async () => ({ userId: 7, identityKey: owner })),
+      findOutputs: vi.fn(async () => [credit]),
+      internalizeAction: vi.fn(), createAction: vi.fn(), signAction: vi.fn()
+    }
+    const recovered = readReceiptAttempts(store, owner, 'ttn')[0]
+    expect(await verifyReceiptAttempt({ storage: storage as unknown as Parameters<typeof verifyReceiptAttempt>[0]['storage'], isCurrent: () => true }, owner, recovered)).toBe(true)
+    forgetReceiptAttempt(store, owner, 'ttn', recovered.output)
+    expect(readReceiptAttempts(store, owner, 'ttn')).toEqual([])
+    expect(readReceiptAttempts(store, owner, 'main')).toEqual([other])
+    expect(readReceiptAttempts(store, sender, 'ttn')).toEqual([other])
+    expect(storage.internalizeAction).not.toHaveBeenCalled()
+    expect(storage.createAction).not.toHaveBeenCalled()
+    expect(storage.signAction).not.toHaveBeenCalled()
   })
 })
