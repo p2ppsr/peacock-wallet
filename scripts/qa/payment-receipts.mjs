@@ -72,6 +72,7 @@ export async function runPaymentReceiptQA(report = () => {}, observe = async () 
       loading: false,
       identityClient: null,
       chain: 'ttn',
+      walletRecordReady: true,
       receiptOwner: PrivateKey.fromHex('03').toPublicKey().toString(),
       unavailable: false,
       onSendBack() {},
