@@ -40,8 +40,14 @@ import {
 } from '../../walletPortabilityStore';
 import { runPortabilityWorker, saveWalletArchive } from '../../walletPortabilityClient';
 
+const saveCancelled = 'Save cancelled.';
 const archiveActions = {
   ...permissionActionColors,
+  '& .MuiAlert-message': { overflowWrap: 'anywhere' },
+  '@media (max-width: 480px)': {
+    '& .MuiDialog-paper': { m: 1, width: 'calc(100% - 16px)' },
+    '& .MuiDialogContent-root': { px: 1.5 },
+  },
   '& .MuiButton-contained.Mui-disabled': {
     backgroundImage: 'none',
     backgroundColor: 'action.disabledBackground',
@@ -140,8 +146,13 @@ export default function WalletDataPortability() {
     [confirm, setConfirm] = useState('');
   const [busy, setBusy] = useState(false),
     [phase, setPhase] = useState('');
+  const dialogContent = useRef<HTMLDivElement>(null);
   const [error, setError] = useState(''),
     [notice, setNotice] = useState('');
+  useEffect(() => {
+    // Keep the result in view when enlarged text pushes the action below the fold.
+    if ((error || notice) && dialogContent.current) dialogContent.current.scrollTop = 0;
+  }, [error, notice]);
   const controller = useRef<AbortController>(),
     running = useRef(false),
     fileInput = useRef<HTMLInputElement>(null);
@@ -165,6 +176,8 @@ export default function WalletDataPortability() {
     return () => controller.current?.abort();
   }, [wallet.walletDataIdentity, wallet.network]);
   const locked = busy || wallet.storageOperation.busy;
+  const noticeSeverity =
+    notice === saveCancelled || selected?.balanceReview?.consistent === false ? 'info' : 'success';
   const currentIdentity = wallet.walletDataIdentity;
   const currentChain = wallet.environment.chain;
   const matching =
@@ -204,13 +217,17 @@ export default function WalletDataPortability() {
     try {
       await task(controller.current.signal);
     } catch (failure) {
-      setError(
+      const message =
         controller.current?.signal.aborted ||
-          (failure instanceof Error && failure.name === 'WalletStorageOperationCancelledError')
+        (failure instanceof Error && failure.name === 'WalletStorageOperationCancelledError')
           ? PORTABILITY_MESSAGES.cancelled
           : failure instanceof PortabilityError
             ? failure.message
-            : PORTABILITY_MESSAGES.storage
+            : PORTABILITY_MESSAGES.storage;
+      setError(
+        mode === 'export' && message === PORTABILITY_MESSAGES.storage
+          ? 'Copy not ready. Check space and try again.'
+          : message
       );
     } finally {
       clearSecrets();
@@ -257,7 +274,7 @@ export default function WalletDataPortability() {
         setNotice(
           saved
             ? `File saved. We checked ${result.summary.totalRecords.toLocaleString()} records from this device before saving. Copy made ${date(result.summary.exportedAt)}. Source: ${source.copiedFrom}. Last sync: ${date(source.lastSyncedAt)}. Keep your recovery keys separately.`
-            : 'Save cancelled. No file was written.'
+            : saveCancelled
         );
         if (saved) setMode(null);
       } finally {
@@ -320,7 +337,7 @@ export default function WalletDataPortability() {
         setNotice(
           (await saveWalletArchive(bytes, magic.join(',') === '87,68,65,84'))
             ? 'Original file saved without modification.'
-            : 'Save cancelled.'
+            : saveCancelled
         );
       } finally {
         new Uint8Array(bytes).fill(0);
@@ -378,11 +395,7 @@ export default function WalletDataPortability() {
           </Button>
         </Stack>
         {notice && (
-          <Alert
-            severity={selected?.balanceReview?.consistent === false ? 'info' : 'success'}
-            role="status"
-            sx={{ overflowWrap: 'anywhere' }}
-          >
+          <Alert severity={noticeSeverity} role="status" sx={{ overflowWrap: 'anywhere' }}>
             {notice}
           </Alert>
         )}
@@ -471,7 +484,7 @@ export default function WalletDataPortability() {
                 ? 'Use restored data as main?'
                 : 'Review restored wallet data'}
         </DialogTitle>
-        <DialogContent dividers>
+        <DialogContent ref={dialogContent} dividers>
           <Stack spacing={2}>
             {busy && (
               <Box role="status" aria-live="polite">
@@ -485,10 +498,7 @@ export default function WalletDataPortability() {
             )}
             {error && <Alert severity="warning">{error}</Alert>}
             {notice && (
-              <Alert
-                severity={selected?.balanceReview?.consistent === false ? 'info' : 'success'}
-                role="status"
-              >
+              <Alert severity={noticeSeverity} role="status">
                 {notice}
               </Alert>
             )}

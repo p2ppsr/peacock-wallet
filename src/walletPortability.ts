@@ -57,6 +57,7 @@ export const PORTABILITY_MESSAGES = {
   identity:
     'This file belongs to a different wallet or network. Restore it as a separate copy, then recover the matching wallet keys.',
   cancelled: 'Stopped safely. Existing wallet data and completed recovery copies have been kept.',
+  save: 'Couldn’t confirm save. Check space and folder access.',
   storage:
     'The device could not save or verify the complete copy. Check free disk space and try again. Existing wallet data has been kept.',
   busy: 'Another wallet data operation is running. Wait for it to finish or stop it safely.',

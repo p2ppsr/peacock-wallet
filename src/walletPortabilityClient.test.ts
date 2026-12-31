@@ -1,7 +1,21 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { runPortabilityWorker } from './walletPortabilityClient';
+import { invoke } from '@tauri-apps/api/core';
+import { runPortabilityWorker, saveWalletArchive } from './walletPortabilityClient';
+
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 
 afterEach(() => vi.unstubAllGlobals());
+
+it('distinguishes cancelling the chooser from a lost save result without repeating the write', async () => {
+  const write = vi.mocked(invoke);
+  write.mockResolvedValueOnce(false).mockRejectedValueOnce(new Error('Lost file response'));
+  await expect(saveWalletArchive(new ArrayBuffer(1), true)).resolves.toBe(false);
+  await expect(saveWalletArchive(new ArrayBuffer(1), true)).rejects.toMatchObject({
+    code: 'save',
+    message: 'Couldn’t confirm save. Check space and folder access.',
+  });
+  expect(write).toHaveBeenCalledTimes(2);
+});
 
 it('clears the caller passphrase if worker construction fails', async () => {
   vi.stubGlobal('Worker', class { constructor() { throw new Error('unavailable'); } });

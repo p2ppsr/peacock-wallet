@@ -73,7 +73,12 @@ export async function runPortabilityWorker<T>(
 
 /** Binary IPC avoids JSON arrays. Rust owns the chooser and atomic file write. */
 export async function saveWalletArchive(bytes: ArrayBuffer, encrypted: boolean): Promise<boolean> {
-  return await invoke<boolean>('save_wallet_archive', new Uint8Array(bytes), {
-    headers: { 'x-wallet-archive-format': encrypted ? 'brc39' : 'brc38' },
-  });
+  try {
+    return await invoke<boolean>('save_wallet_archive', new Uint8Array(bytes), {
+      headers: { 'x-wallet-archive-format': encrypted ? 'brc39' : 'brc38' },
+    });
+  } catch {
+    // A lost response does not establish whether the file was written.
+    throw new PortabilityError('save');
+  }
 }
