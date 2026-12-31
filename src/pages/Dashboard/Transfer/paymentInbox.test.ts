@@ -39,7 +39,7 @@ function fixture(first: PeerMessage) {
     credits.set(txid, { userId: 4, txid, vout, satoshis: transaction.outputs[vout].satoshis, ...outputs[0].paymentRemittance } as TableOutput)
     return { accepted: true }
   })
-  const wallet = { getPublicKey: vi.fn(async () => ({ publicKey: owner.toString() })), internalizeAction }
+  const wallet = { getPublicKey: vi.fn(async (_args?: {identityKey?:boolean}) => ({ publicKey: owner.toString() })), getNetwork:vi.fn(async () => ({ network:'testnet' })), internalizeAction }
   const create = () => new PaymentInbox({ walletClient: wallet as unknown as WalletInterface, chain: 'ttn' })
   const storage = { getAuth:vi.fn().mockResolvedValue({userId:4}), findOutputs: vi.fn(async ({partial}) => [credits.get(partial.txid)].filter(Boolean)) }
   vi.spyOn(MessageBoxClient.prototype, 'listMessages').mockImplementation(async () => structuredClone(inbox))
@@ -53,7 +53,7 @@ function fixture(first: PeerMessage) {
     const selected = reviewed ?? (await client.listIncomingPayments(host))[0]
     return receivePayment(client, selected, { storage, isCurrent: () => true })
   }
-  return { inbox, credits, internalizeAction, events, ack, lite, create, accept, storage }
+  return { inbox, credits, internalizeAction, events, ack, lite, create, accept, storage, wallet }
 }
 
 afterEach(() => vi.restoreAllMocks())
@@ -252,3 +252,35 @@ describe('Peacock payment inbox', () => {
     expect(f.events).toEqual([])
   })
 })
+
+
+describe('reviewed receipt mutation boundary', () => {
+  it.each(['lookup', 'derivation', 'network'])('stops a changed selection during %s before credit', async phase => {
+    const f=fixture(notice(one));const client=f.create();const [payment]=await client.listIncomingPayments(host)
+    let current=true
+    if(phase==='lookup') f.lite.mockImplementationOnce(async()=>{current=false;return [notice(one)]})
+    else if(phase==='derivation') f.wallet.getPublicKey.mockImplementation(async args=>{if(!args?.identityKey) current=false;return {publicKey:owner.toString()}})
+    else f.wallet.getNetwork.mockImplementation(async()=>({network:'mainnet'}))
+    await expect(receivePayment(client,payment,{storage:f.storage,isCurrent:()=>current})).rejects.toThrow()
+    expect(f.internalizeAction).not.toHaveBeenCalled()
+    expect(f.ack).not.toHaveBeenCalled()
+  })
+  it('does not acknowledge after selection changes during an accepted write',async()=>{
+    const f=fixture(notice(one));const client=f.create();const [payment]=await client.listIncomingPayments(host)
+    let current=true
+    f.internalizeAction.mockImplementationOnce(async()=>{current=false;return {accepted:true}})
+    await expect(receivePayment(client,payment,{storage:f.storage,isCurrent:()=>current})).rejects.not.toMatchObject({name:'PaymentNotImported'})
+    expect(f.internalizeAction).toHaveBeenCalledOnce()
+    expect(f.ack).not.toHaveBeenCalled()
+  })
+})
+
+  it('does not report a credit on a network changed during the write even if local credit is visible',async()=>{
+    const f=fixture(notice(one));const client=f.create();const [payment]=await client.listIncomingPayments(host)
+    const perform=f.internalizeAction.getMockImplementation()!
+    f.internalizeAction.mockImplementationOnce(async args=>{const result=await perform(args); f.wallet.getNetwork.mockResolvedValue({network:'mainnet'});return result})
+    await expect(receivePayment(client,payment,{storage:f.storage,isCurrent:()=>true})).rejects.toThrow()
+    expect(f.internalizeAction).toHaveBeenCalledOnce()
+    expect(f.ack).not.toHaveBeenCalled()
+    expect(f.credits.size).toBe(1)
+  })

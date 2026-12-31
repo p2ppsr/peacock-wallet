@@ -70,6 +70,7 @@ export async function runPaymentReceiptQA(report = () => {}, observe = async () 
       loading: false,
       identityClient: null,
       chain: 'ttn',
+      receiptOwner: PrivateKey.fromHex('03').toPublicKey().toString(),
       unavailable: false,
       onSendBack() {},
       ...current,
@@ -147,6 +148,16 @@ export async function runPaymentReceiptQA(report = () => {}, observe = async () 
       !accept(),
       'an uncertain wallet write stays protected when the same output is redelivered'
     );
+    const beforeRemount = acceptCalls;
+    render({ payments: [refreshed] }, 'same-profile-storage-refresh');
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    check(!accept() && host.textContent.includes('Couldn’t confirm receipt'), 'same-owner storage refresh retains the unresolved receipt');
+    render({ receiptOwner: PrivateKey.fromHex('04').toPublicKey().toString(), payments: [] }, 'other-profile');
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    check(!host.textContent.includes('Couldn’t confirm receipt'), 'another profile cannot see the unresolved receipt');
+    render({ receiptOwner: PrivateKey.fromHex('03').toPublicKey().toString(), payments: [refreshed] }, 'returned-profile');
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    check(!accept() && host.textContent.includes('Couldn’t confirm receipt') && acceptCalls === beforeRemount, 'returning to the original profile retains protection without another import');
     const other = {
       ...payment,
       messageId: 'another-output',
@@ -163,7 +174,7 @@ export async function runPaymentReceiptQA(report = () => {}, observe = async () 
           refreshCalls++;
         },
       },
-      'uncertain'
+      'returned-profile'
     );
     const second = await waitFor(accept);
     second.click();
@@ -176,7 +187,7 @@ export async function runPaymentReceiptQA(report = () => {}, observe = async () 
       host.querySelectorAll('button[aria-label^="Accept "]').length === 1,
       'an unrelated retry cannot expose the unresolved original output'
     );
-    render({ payments: [], credited: [refreshed] }, 'uncertain');
+    render({ payments: [], credited: [refreshed] }, 'returned-profile');
     await waitFor(() => !host.textContent.includes('Couldn’t confirm receipt'));
     check(
       host.textContent.includes('already received 25 test sats'),
@@ -184,6 +195,13 @@ export async function runPaymentReceiptQA(report = () => {}, observe = async () 
     );
     check(!accept(), 'verified credit does not offer another import');
 
+    const beforeUnavailable = acceptCalls;
+    render({ payments: [payment], credited: [], receiptStore: {
+      length: 0, key() { return null; }, getItem() { return null; }, removeItem() {}, setItem() { throw Error('Full'); }
+    } }, 'unavailable-receipt-store');
+    (await waitFor(accept)).click();
+    await waitFor(() => host.textContent.includes('No import was started.'));
+    check(acceptCalls === beforeUnavailable, 'an unavailable receipt journal stops before wallet import');
     let finish;
     const pending = new Promise((resolve) => {
       finish = resolve;
@@ -192,6 +210,7 @@ export async function runPaymentReceiptQA(report = () => {}, observe = async () 
       {
         payments: [payment],
         credited: [],
+        receiptStore: localStorage,
         onAccept: async () => {
           acceptCalls++;
           return await pending;
@@ -202,7 +221,7 @@ export async function runPaymentReceiptQA(report = () => {}, observe = async () 
       },
       'pending'
     );
-    const first = await waitFor(accept);
+    const first = await waitFor(() => accept() && !accept().disabled && accept());
     const before = acceptCalls;
     first.click();
     first.click();
@@ -211,7 +230,7 @@ export async function runPaymentReceiptQA(report = () => {}, observe = async () 
     finish('received');
     await waitFor(() => host.textContent.includes('Received 25 test sats'));
     check(
-      refreshCalls === 5,
+      refreshCalls === 6,
       'receipt outcomes refresh the owning inbox after each checked operation'
     );
     return { passed: checks.length, checks, acceptCalls, refreshCalls };

@@ -4,7 +4,7 @@ import {
 } from '@bsv/message-box-client'
 import { BEEF_V1, BEEF_V2, Beef, Transaction } from '@bsv/sdk'
 import { resolveWalletEnvironment, type WalletChain } from '../../../config'
-import { sameNotice, PaymentNotImported } from './peerPayAcceptance'
+import { sameNotice, PaymentNotImported, PaymentReceiptUncertain } from './peerPayAcceptance'
 
 // The public decoder accepts historical notices. SDK settlement needs Atomic
 // BEEF. Only convert plain envelopes with a single complete dependency graph.
@@ -33,25 +33,34 @@ function normalizeLegacyNotice(message: PeerMessage) {
 export class PaymentInbox extends PeerPayClient {
   private readonly relay: string
   private reviewed?: IncomingPayment
-  private readonly receiptWrite: { started: boolean }
+  private readonly receiptWrite: { started: boolean; verify?: () => Promise<void> }
+  private readonly configuredWallet: PeerPayClientConfig['walletClient']
+  private readonly chain: WalletChain
+  private readonly receiptOriginator?: string
 
   constructor({ chain, ...config }: Pick<PeerPayClientConfig, 'walletClient' | 'originator' | 'enableLogging'> & { chain: WalletChain }) {
     // A staging relay alone still selects the SDK's mainnet directory.
     const { messageBoxHost, networkPreset } = resolveWalletEnvironment(chain)
-    const receiptWrite = { started: false }
+    const receiptWrite: { started: boolean; verify?: () => Promise<void> } = { started: false }
     const walletClient = new Proxy(config.walletClient, {
       get(target, key) {
         const value = Reflect.get(target, key, target)
         if (key === 'internalizeAction') return async (...args: Parameters<typeof target.internalizeAction>) => {
           // A rejected or lost response can still have committed. Once this
           // request starts, only original-credit evidence resolves the result.
+          await receiptWrite.verify?.()
           receiptWrite.started = true
-          return await target.internalizeAction(...args)
+          const result = await target.internalizeAction(...args)
+          await receiptWrite.verify?.()
+          return result
         }
         return typeof value === 'function' ? value.bind(target) : value
       }
     })
     super({ ...config, walletClient, messageBoxHost, networkPreset })
+    this.configuredWallet = config.walletClient
+    this.chain = chain
+    this.receiptOriginator = config.originator
     this.receiptWrite = receiptWrite
     this.relay = messageBoxHost
   }
@@ -85,15 +94,46 @@ export class PaymentInbox extends PeerPayClient {
   }
 
   override async acceptPayment(payment: IncomingPayment) {
+    return await this.acceptReviewedPayment(payment)
+  }
+
+  /** Keep local selection and SDK source binding on the same client. The
+   * guard is checked at the actual wallet write and acknowledgement. */
+  async acceptReviewedPayment(payment: IncomingPayment, selection?: () => Promise<void>) {
     if (this.reviewed) throw new Error('A payment is being checked.')
     this.reviewed = payment
     this.receiptWrite.started = false
-    try { return await super.acceptPayment(payment) }
+    let failure: unknown
+    let identity: string | undefined
+    const verify = async () => {
+      if (failure) throw failure
+      try {
+        await selection?.()
+        const current = (await this.configuredWallet.getPublicKey({ identityKey: true }, this.receiptOriginator)).publicKey.toLowerCase()
+        const { network } = await this.configuredWallet.getNetwork({}, this.receiptOriginator)
+        await selection?.()
+        identity ??= current
+        if (current !== identity || network !== (this.chain === 'main' ? 'mainnet' : 'testnet')) {
+          throw new Error('The receiving wallet changed. Check the original wallet activity.')
+        }
+      } catch (error) {
+        failure = error
+        throw error
+      }
+    }
+    this.receiptWrite.verify = verify
+    try {
+      await verify()
+      const result = await super.acceptPayment(payment)
+      await verify()
+      return result
+    }
     catch (error) {
       if (!this.receiptWrite.started) throw new PaymentNotImported()
+      if (failure) throw new PaymentReceiptUncertain()
       throw error
     }
-    finally { this.reviewed = undefined; this.receiptWrite.started = false }
+    finally { this.reviewed = undefined; this.receiptWrite.started = false; this.receiptWrite.verify = undefined }
   }
 
   override async findIncomingPaymentsByMessageId(id: string, host = this.relay) {
@@ -109,9 +149,16 @@ export class PaymentInbox extends PeerPayClient {
   // successful settlement before letting the SDK clear that notice.
   override async acknowledgeMessage(args: Parameters<PeerPayClient['acknowledgeMessage']>[0]) {
     if (this.reviewed) {
+      await this.receiptWrite.verify?.()
       if (args.messageIds.length !== 1 || args.messageIds[0] !== this.reviewed.messageId) throw new Error('The payment changed.')
       await this.findIncomingPaymentsByMessageId(this.reviewed.messageId, args.host)
     }
+    await this.receiptWrite.verify?.()
     return super.acknowledgeMessage({ ...args, host: this.relay })
   }
+  protected override async acknowledgeInboxMessage(id: string, host: string) {
+    await this.receiptWrite.verify?.()
+    return await super.acknowledgeInboxMessage(id, host)
+  }
+
 }

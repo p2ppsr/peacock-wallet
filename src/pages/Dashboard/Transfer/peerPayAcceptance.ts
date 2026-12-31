@@ -7,6 +7,10 @@ import { notifyWalletActivityCommitted, notifyWalletBalanceUpdated } from '../..
 export const PEER_PAY_ACCEPTANCE_ERROR_MESSAGE =
   'Couldn’t confirm receipt. Check your wallet activity. Don’t ask for another payment.'
 
+export class PaymentReceiptUncertain extends Error {
+  constructor() { super('The receiving wallet changed. Check the original wallet activity before trying again.'); this.name = 'PaymentReceiptUncertain' }
+}
+
 export class PaymentNotImported extends Error {
   constructor(message = 'This payment needs another review. Refresh your inbox to check it again.') {
     super(message)
@@ -44,7 +48,9 @@ type Inbox = {
   storage: Pick<Wallet['storage'], 'findOutputs' | 'getAuth'>
   isCurrent: () => boolean
 }
-type Acceptor = Pick<PeerPayClient, 'acceptPayment'>
+type Acceptor = Pick<PeerPayClient, 'acceptPayment'> & {
+  acceptReviewedPayment?: (payment: IncomingPayment, selection: () => Promise<void>) => ReturnType<PeerPayClient['acceptPayment']>
+}
 
 // Use the wallet's actual outpoint, including spent credits. Message IDs
 // differ across deliveries and one transaction can pay several recipients.
@@ -158,10 +164,18 @@ export async function receivePayment(
       return 'already-received'
     }
     try {
-      assertPeerPayAcceptanceSucceeded(await client.acceptPayment(payment))
+      const checkSelection = async () => {
+        if (!inbox) return
+        const owner = (await inbox.storage.getAuth(true)).userId
+        if (owner !== ownerId || !inbox.isCurrent()) throw new Error('The receiving wallet changed.')
+      }
+      const result = inbox && client.acceptReviewedPayment
+        ? await client.acceptReviewedPayment(payment, checkSelection)
+        : await client.acceptPayment(payment)
+      assertPeerPayAcceptanceSucceeded(result)
       if (inbox && !await readCredit(inbox, payment, point, ownerId)) throw new Error('Check this payment in Activity.')
     } catch (error) {
-      if (error instanceof PaymentNotImported) throw error
+      if (error instanceof PaymentNotImported || error instanceof PaymentReceiptUncertain) throw error
       // A wallet may have committed before its response was lost.
       if (!inbox || !await readCredit(inbox, payment, point, ownerId)) throw error
     }

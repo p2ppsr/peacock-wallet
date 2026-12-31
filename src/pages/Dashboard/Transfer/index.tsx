@@ -577,6 +577,8 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, amount
   )
 }
 
+import { readReceiptAttempts, rememberReceiptAttempt, forgetReceiptAttempt, type ReceiptAttempt } from './receiptAttempts'
+
 type PaymentListProps = {
   payments: IncomingPayment[]
   credited: IncomingPayment[]
@@ -589,13 +591,36 @@ type PaymentListProps = {
   chain: WalletChain
   unavailable: boolean
   onSendBack: (payment: IncomingPayment) => void
+  receiptOwner: string
+  receiptStore?: Storage
 }
 
-export function PaymentList({ payments, credited, unchecked, onRefresh, onAccept, peerPay, loading, identityClient, chain, unavailable, onSendBack }: PaymentListProps) {
+export function PaymentList({ payments, credited, unchecked, onRefresh, onAccept, peerPay, loading, identityClient, chain, unavailable, onSendBack, receiptOwner, receiptStore: requestedReceiptStore }: PaymentListProps) {
+  const receiptStore = useMemo(() => {
+    if (requestedReceiptStore) return requestedReceiptStore
+    try { return typeof localStorage === 'undefined' ? undefined : localStorage }
+    catch { return undefined }
+  }, [requestedReceiptStore])
+  const requireReceiptStore = () => {
+    if (!receiptStore) throw Error('Couldn’t read saved receipt checks. Check your wallet activity before receiving again.')
+    return receiptStore
+  }
   const [receiving, setReceiving] = useState<IncomingPayment>()
   const [confirmed, setConfirmed] = useState<Set<string>>(() => new Set())
   const [received, setReceived] = useState<{ payment: IncomingPayment; previous: boolean }>()
-  const [uncertain, setUncertain] = useState<IncomingPayment[]>([])
+  const [initialAttempts] = useState(() => {
+    try { return { attempts: readReceiptAttempts(requireReceiptStore(), receiptOwner, chain), error: '' } }
+    catch { return { attempts: [] as ReceiptAttempt[], error: 'Couldn’t read saved receipt checks. Check your wallet activity before receiving again.' } }
+  })
+  const [receiptError, setReceiptError] = useState(initialAttempts.error)
+  const [uncertain, setUncertain] = useState<ReceiptAttempt[]>(initialAttempts.attempts)
+  const checkAttempts = useCallback(() => {
+    try {
+      setUncertain(readReceiptAttempts(requireReceiptStore(), receiptOwner, chain))
+      setReceiptError('')
+    } catch { setReceiptError('Couldn’t read saved receipt checks. Check your wallet activity before receiving again.') }
+  }, [receiptStore, receiptOwner, chain])
+  useEffect(checkAttempts, [checkAttempts])
   const [retryable, setRetryable] = useState<IncomingPayment>()
   const accepting = useRef(false)
   const [senderDetails, setSenderDetails] = useState<Record<string, ResolvedIdentity>>({})
@@ -636,26 +661,43 @@ export function PaymentList({ payments, credited, unchecked, onRefresh, onAccept
 
   useEffect(() => {
     const creditedOutputs = new Set(credited.map(paymentOutput))
-    const remaining = uncertain.filter(payment => !creditedOutputs.has(paymentOutput(payment)))
-    if (remaining.length !== uncertain.length) setUncertain(remaining)
+    const remaining = uncertain.filter(payment => !creditedOutputs.has(payment.output))
+    if (remaining.length !== uncertain.length) {
+      try {
+        for (const row of uncertain) if (creditedOutputs.has(row.output)) forgetReceiptAttempt(requireReceiptStore(), receiptOwner, chain, row.output)
+        setUncertain(remaining)
+      } catch { setReceiptError('Couldn’t update the saved receipt check. Check your wallet activity.') }
+    }
     const retryablePoint = retryable && paymentOutput(retryable)
     if (retryablePoint && creditedOutputs.has(retryablePoint)) setRetryable(undefined)
-  }, [credited, uncertain, retryable])
+  }, [credited, uncertain, retryable, receiptStore, receiptOwner, chain])
 
   const accept = async (payment: IncomingPayment, output: string) => {
-    if (!peerPay || accepting.current || loading || unavailable || confirmed.has(output) ||
-        uncertain.some(previous => paymentOutput(previous) === output)) return
+    if (!receiptOwner || !peerPay || accepting.current || loading || unavailable || receiptError || confirmed.has(output) ||
+        uncertain.some(previous => previous.output === output)) return
     accepting.current = true
     setReceiving(payment)
     setRetryable(undefined)
     setReceived(undefined)
+    let saved = false
+    const attempt: ReceiptAttempt = { version: 1, output, amount: payment.token.amount, sender: payment.sender }
     try {
+      rememberReceiptAttempt(requireReceiptStore(), receiptOwner, chain, attempt)
+      saved = true
       const result = await onAccept(payment)
+      forgetReceiptAttempt(requireReceiptStore(), receiptOwner, chain, output)
       setConfirmed(previous => new Set(previous).add(output))
       setReceived({ payment, previous: result === 'already-received' })
     } catch (error) {
-      if (error instanceof PaymentNotImported) setRetryable(payment)
-      else setUncertain(previous => [...previous.filter(item => paymentOutput(item) !== output), payment])
+      if (!saved) {
+        setReceiptError(error instanceof Error ? error.message : 'Couldn’t save this receipt check.')
+        try { setUncertain(readReceiptAttempts(requireReceiptStore(), receiptOwner, chain)) } catch { /* Keep the persistence error visible. */ }
+      } else if (error instanceof PaymentNotImported) {
+        try {
+          forgetReceiptAttempt(requireReceiptStore(), receiptOwner, chain, output)
+          setRetryable(payment)
+        } catch { setUncertain(previous => [...previous.filter(item => item.output !== output), attempt]) }
+      } else setUncertain(previous => [...previous.filter(item => item.output !== output), attempt])
     } finally {
       try {
         await onRefresh()
@@ -671,7 +713,7 @@ export function PaymentList({ payments, credited, unchecked, onRefresh, onAccept
   const amountText = (payment: IncomingPayment) => `${payment.token.amount.toLocaleString()} ${chain === 'ttn' ? 'test sats' : 'sats'}`
   const rows = useMemo(() => payments.map(payment => ({ payment, output: paymentOutput(payment) })), [payments])
   const unreadable = rows.some(row => !row.output)
-  const uncertainOutputs = new Set(uncertain.map(paymentOutput))
+  const uncertainOutputs = new Set(uncertain.map(payment => payment.output))
   const pending = rows.filter(row => row.output && !confirmed.has(row.output) && !uncertainOutputs.has(row.output))
   const earlier = credited.filter(payment => !confirmed.has(paymentOutput(payment)))
 
@@ -679,13 +721,14 @@ export function PaymentList({ payments, credited, unchecked, onRefresh, onAccept
     <Paper elevation={2} sx={{ p: 2, width: '100%', overflowWrap: 'anywhere' }}>
       <Box display="flex" justifyContent="space-between" alignItems="center" flexWrap="wrap" mb={1}>
         <Typography component="h2" variant="h6">Incoming payments</Typography>
-        <Button sx={{ minHeight: 44 }} onClick={onRefresh} disabled={loading || !!receiving}>
+        <Button sx={{ minHeight: 44 }} onClick={() => { checkAttempts(); void onRefresh() }} disabled={loading || !!receiving}>
           Refresh
         </Button>
       </Box>
 
       {loading && <LinearProgress aria-label="Updating incoming payments" sx={{ mb: 1 }} />}
 
+      {receiptError && <Alert severity="warning">{receiptError}</Alert>}
       {unavailable && <Alert severity="warning">Could not check incoming payments. Try Refresh.</Alert>}
       {unreadable && !unavailable && <Alert severity="warning">Some payments couldn’t be verified. Refresh to check again.</Alert>}
       {earlier.length > 0 && (
@@ -702,7 +745,7 @@ export function PaymentList({ payments, credited, unchecked, onRefresh, onAccept
         </Alert>
       )}
       {retryable && <Alert role="status" severity="info">Payment needs another review. Refresh to check it again.</Alert>}
-      {uncertain.map(payment => <Alert key={paymentOutput(payment)} severity="warning">{amountText(payment)} from {shortKey(payment.sender)}. {PEER_PAY_ACCEPTANCE_ERROR_MESSAGE}</Alert>)}
+      {uncertain.map(payment => <Alert key={payment.output} severity="warning">{payment.amount.toLocaleString()} {chain === 'ttn' ? 'test sats' : 'sats'} from {shortKey(payment.sender)}. {PEER_PAY_ACCEPTANCE_ERROR_MESSAGE} <Button sx={{ minHeight: 44 }} disabled={loading || !!receiving} onClick={() => { checkAttempts(); void onRefresh() }}>Check wallet record</Button></Alert>)}
       {received && (
         <Alert role="status" severity={received.previous ? 'info' : 'success'} sx={{ overflowWrap: 'anywhere' }}>
           {received.previous ? (
@@ -718,13 +761,13 @@ export function PaymentList({ payments, credited, unchecked, onRefresh, onAccept
         </Alert>
       )}
       {pending.length === 0 ? (
-        !earlier.length && !unchecked.length && !uncertain.length && !retryable && !unavailable && !unreadable && !received && !loading && <Alert severity="info" sx={{ mt: 1, borderRadius: 2 }}>No incoming payments yet.</Alert>
+        !earlier.length && !unchecked.length && !uncertain.length && !retryable && !receiptError && !unavailable && !unreadable && !received && !loading && <Alert severity="info" sx={{ mt: 1, borderRadius: 2 }}>No incoming payments yet.</Alert>
       ) : (
         <Stack spacing={1.5} mt={1}>
           {pending.map(({ payment: p, output }) => {
             const id = String(p.messageId)
             const isAccepting = receiving === p
-            const disableActions = !peerPay || Boolean(receiving) || loading || unavailable
+            const disableActions = !receiptOwner || !peerPay || Boolean(receiving) || loading || unavailable || !!receiptError
             const sender = senderDetails[p.sender] ?? { identityKey: p.sender }
 
             return (
@@ -1142,7 +1185,8 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
         {/* Keep the result of an in-flight acceptance when switching tabs. */}
         <div hidden={activeTab !== 'receive'}>
           <PaymentList
-            key={JSON.stringify([environment.chain, profile, identityKey])}
+            key={JSON.stringify([environment.chain, profile ?? draftIdentity])}
+            receiptOwner={profile ?? draftIdentity}
             payments={inReceive ? reviewed?.pending ?? [] : []}
             credited={reviewed?.credited ?? []}
             unchecked={reviewed?.uncertain ?? []}
