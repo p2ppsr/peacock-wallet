@@ -23,6 +23,7 @@ import {
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import { Link } from 'react-router-dom';
 import { WalletContext } from '../../WalletContext';
+import { permissionActionColors } from '../Theme';
 import {
   ARCHIVE_TABLES,
   PortabilityError,
@@ -38,6 +39,16 @@ import {
   type ArchiveJob,
 } from '../../walletPortabilityStore';
 import { runPortabilityWorker, saveWalletArchive } from '../../walletPortabilityClient';
+
+const archiveActions = {
+  ...permissionActionColors,
+  '& .MuiButton-contained.Mui-disabled': {
+    backgroundImage: 'none',
+    backgroundColor: 'action.disabledBackground',
+    color: 'text.secondary',
+    boxShadow: 'none',
+  },
+};
 
 const names: Record<(typeof ARCHIVE_TABLES)[number], string> = {
   provenTxs: 'Transaction proofs',
@@ -58,14 +69,19 @@ const date = (value?: string) =>
   value ? new Date(value).toLocaleString() : 'No completed synchronization recorded';
 
 export const archiveChainLabel = (chain?: 'main' | 'test' | 'ttn') =>
-  chain === 'main' ? 'Mainnet' : chain === 'test' ? 'Testnet' : chain === 'ttn' ? 'TerraTestNet' : 'Unknown network';
+  chain === 'main'
+    ? 'Mainnet'
+    : chain === 'test'
+      ? 'Testnet'
+      : chain === 'ttn'
+        ? 'TerraTestNet'
+        : 'Unknown network';
 
 export function ArchivePreview({ summary }: { summary: ArchiveSummary }) {
   return (
     <Stack spacing={1}>
       <Typography variant="body2">
-        Network: {archiveChainLabel(summary.chain)} · Exported{' '}
-        {date(summary.exportedAt)}
+        Network: {archiveChainLabel(summary.chain)} · Exported {date(summary.exportedAt)}
       </Typography>
       <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>
         Wallet identity: {summary.identityKey}
@@ -240,8 +256,8 @@ export default function WalletDataPortability() {
         const saved = await saveWalletArchive(result.bytes, !plaintext);
         setNotice(
           saved
-            ? `File saved and verified before writing: ${result.summary.totalRecords.toLocaleString()} records. Device snapshot captured ${date(result.summary.exportedAt)}; copied from ${source.copiedFrom}; last completed synchronization ${date(source.lastSyncedAt)}. Keep your account recovery material separately.`
-            : 'Save cancelled. No destination file was written.'
+            ? `File saved. We checked ${result.summary.totalRecords.toLocaleString()} records from this device before saving. Copy made ${date(result.summary.exportedAt)}. Source: ${source.copiedFrom}. Last sync: ${date(source.lastSyncedAt)}. Keep your recovery keys separately.`
+            : 'Save cancelled. No file was written.'
         );
         if (saved) setMode(null);
       } finally {
@@ -285,7 +301,7 @@ export default function WalletDataPortability() {
     void perform(async (): Promise<void> => {
       setSelected(await updateArchiveJob(selected!.id, { state: 'restored' }));
       setNotice(
-        'Data restored and verified as a separate device copy. Your current wallet is unchanged. Recover matching keys before using these funds.'
+        'The separate device copy matches the file. Your current wallet is unchanged. Recover matching keys before using these funds.'
       );
     });
   };
@@ -321,24 +337,15 @@ export default function WalletDataPortability() {
     });
   };
   return (
-    <Paper variant="outlined" sx={{ p: { xs: 2, sm: 3 }, my: 3 }}>
+    <Paper variant="outlined" sx={{ ...archiveActions, p: { xs: 2, sm: 3 }, my: 3 }}>
       <Stack spacing={2}>
         <Typography variant="h6" component="h2">
           Portable wallet data — {wallet.activeProfile?.name || 'one profile'}
         </Typography>
         <Typography variant="body2">
-          Save an encrypted .brc39 file or import BRC-38/39 data from another compatible wallet.
-          Each file contains exactly one profile’s wallet records, proofs, certificates and
-          derivation data. Pending batches and auxiliary runtime state are excluded by design.
-          Account keys, login credentials, device backup preferences and app settings have their own
-          recovery process. Select other profiles separately to export their data; imports never
-          combine different profiles.
+          Save an encrypted backup or import a wallet file. Each file contains one profile. Keep
+          your recovery keys separately. You’ll still need them to sign in.
         </Typography>
-        <Alert severity="info">
-          Exports capture one consistent device database snapshot. A synchronized copy includes its
-          own synchronization records, not the remote provider’s internal history. Keep the file and
-          your account recovery material safe.
-        </Alert>
         <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap">
           <Button
             variant="contained"
@@ -362,12 +369,20 @@ export default function WalletDataPortability() {
           >
             Import wallet data
           </Button>
-          <Button component={Link} to={currentIdentity ? '/dashboard/settings' : '/'} disabled={locked}>
+          <Button
+            component={Link}
+            to={currentIdentity ? '/dashboard/settings' : '/'}
+            disabled={locked}
+          >
             Account key recovery
           </Button>
         </Stack>
         {notice && (
-          <Alert severity="success" role="status">
+          <Alert
+            severity={selected?.balanceReview?.consistent === false ? 'info' : 'success'}
+            role="status"
+            sx={{ overflowWrap: 'anywhere' }}
+          >
             {notice}
           </Alert>
         )}
@@ -392,11 +407,16 @@ export default function WalletDataPortability() {
                       {job.fileName}
                     </Typography>
                     <Typography variant="caption">
-                      {date(job.createdAt)} ·{' '}
-                      {archiveChainLabel(job.summary?.chain)} ·{' '}
+                      {date(job.createdAt)} · {archiveChainLabel(job.summary?.chain)} ·{' '}
                       {job.summary?.totalRecords.toLocaleString()} records
                     </Typography>
-                    <Stack direction="row" alignItems="center" spacing={1}>
+                    <Stack
+                      direction="row"
+                      alignItems="center"
+                      spacing={1}
+                      useFlexGap
+                      flexWrap="wrap"
+                    >
                       <Chip
                         size="small"
                         label={
@@ -406,7 +426,9 @@ export default function WalletDataPortability() {
                               ? 'Merge needs resume'
                               : job.state === 'active'
                                 ? 'Selected for matching keys'
-                                : 'Verified data copy'
+                                : job.balanceReview?.consistent === false
+                                  ? 'Balance unverified'
+                                  : 'File checked'
                         }
                       />
                       <Button
@@ -436,6 +458,7 @@ export default function WalletDataPortability() {
         onClose={locked ? undefined : close}
         fullWidth
         maxWidth="sm"
+        sx={archiveActions}
         aria-labelledby="wallet-data-title"
         disableEscapeKeyDown={locked}
       >
@@ -461,15 +484,37 @@ export default function WalletDataPortability() {
               </Box>
             )}
             {error && <Alert severity="warning">{error}</Alert>}
-            {notice && <Alert severity="success">{notice}</Alert>}
+            {notice && (
+              <Alert
+                severity={selected?.balanceReview?.consistent === false ? 'info' : 'success'}
+                role="status"
+              >
+                {notice}
+              </Alert>
+            )}
             {mode === 'export' && (
               <>
                 <Typography variant="body2">
-                  A complete local BRC-38 snapshot, encrypted as BRC-39 by default. Supported file
-                  size: up to 2 GiB, subject to available memory and disk space. Large wallets can
-                  take several minutes. Preparing a device snapshot retains a local copy; it does
-                  not change your backup preferences.
+                  Save a copy of the records on this device. Sync can combine entries for the same
+                  payment. Keep your original backup.
                 </Typography>
+                <Accordion disableGutters elevation={0}>
+                  <AccordionSummary expandIcon={<ExpandMoreIcon />}>
+                    What’s in the file?
+                  </AccordionSummary>
+                  <AccordionDetails>
+                    <Typography variant="body2">
+                      This BRC-38 file is encrypted as BRC-39 by default. It includes this profile’s
+                      records, proofs, certificates, derivation data and local sync history. It
+                      excludes pending batches, temporary data and the provider’s internal history.
+                    </Typography>
+                    <Typography variant="body2">
+                      Large wallets can take several minutes. Files up to 2 GiB are supported if
+                      there’s enough memory and disk space. Preparing a copy keeps it on this device
+                      and leaves your backup preferences unchanged.
+                    </Typography>
+                  </AccordionDetails>
+                </Accordion>
                 {!source ? (
                   <Stack spacing={1}>
                     <Button
@@ -477,7 +522,7 @@ export default function WalletDataPortability() {
                       variant="contained"
                       onClick={() => prepareSource(true)}
                     >
-                      Synchronize and prepare device copy
+                      Sync and prepare device copy
                     </Button>
                     <Button disabled={locked} onClick={() => prepareSource(false)}>
                       Use last saved device copy (offline)
@@ -486,7 +531,7 @@ export default function WalletDataPortability() {
                 ) : (
                   <Alert severity="info">
                     <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>
-                      Source: {source.copiedFrom} → consistent device snapshot
+                      Device copy from {source.copiedFrom}
                       <br />
                       Network: {archiveChainLabel(source.chain)}
                       <br />
@@ -617,27 +662,25 @@ export default function WalletDataPortability() {
             )}
             {(mode === 'review' || mode === 'activate') && selected?.summary && (
               <>
-                <ArchivePreview summary={selected.summary} />
                 {selected.balanceReview && (
                   <Alert severity={selected.balanceReview.consistent ? 'info' : 'warning'}>
                     {selected.balanceReview.consistent
-                      ? `Available in this backup: ${selected.balanceReview.reconstructedSats.toLocaleString()} sats. Verified against its transaction records.`
-                      : 'The available balance could not be verified from this backup. Keep using your current wallet. Synchronize it and export a fresh copy.'}
+                      ? `The balance of ${selected.balanceReview.reconstructedSats.toLocaleString()} ${selected.summary.chain === 'main' ? 'sats' : 'test sats'} matches the records in this file. Your current balance may differ.`
+                      : 'We couldn’t verify the balance in this file. Keep the original and check your wallet before merging or spending.'}
                   </Alert>
                 )}
-                <Alert severity={matching ? 'success' : 'info'}>
+                <ArchivePreview summary={selected.summary} />
+                <Alert severity="info">
                   {matching
-                    ? 'The file matches the current wallet identity and network. The restored records match the file. Account keys remain separate.'
+                    ? 'This file is for the current wallet and network. The saved copy matches the file. Account keys remain separate.'
                     : 'This copy is separate from the current wallet. Recover the matching account keys and select the matching network to use it. A file alone cannot grant signing authority.'}
                 </Alert>
                 {mode === 'review' && (
                   <>
                     <Typography variant="body2">
-                      Merge reconciles matching records and their references using Toolbox’s sync
-                      rules; newer records and deletion markers can update existing data. Before
-                      merging, a synchronized device recovery point is saved. Remote-provider
-                      internal sync history stays in the retained archive; the destination uses its
-                      own checkpoints.
+                      A merge saves a recovery point first. It can combine entries for the same
+                      payment and apply newer changes, including deletions. The original file stays
+                      unchanged.
                     </Typography>
                     <FormControlLabel
                       control={
@@ -674,7 +717,8 @@ export default function WalletDataPortability() {
                           selected.state === 'merging' ||
                           selected.state === 'active' ||
                           selected.balanceReview?.consistent === false ||
-                          (selected.summary.chain !== currentChain || (!!currentIdentity && !matching))
+                          selected.summary.chain !== currentChain ||
+                          (!!currentIdentity && !matching)
                         }
                         onClick={() => {
                           setMode('activate');
@@ -703,11 +747,11 @@ export default function WalletDataPortability() {
                             onClick={() =>
                               exportCopy(
                                 selected.databaseName,
-                                `Verified import: ${selected.summary!.sourceName}`
+                                `Imported file: ${selected.summary!.sourceName}`
                               )
                             }
                           >
-                            Export verified imported copy…
+                            Export imported copy…
                           </Button>
                           {selected.beforeDatabaseName && (
                             <Button
@@ -738,8 +782,7 @@ export default function WalletDataPortability() {
                     <Typography variant="body2">
                       This works without the original storage provider. Account key recovery may
                       still require your authentication service. Standard wallet policies are
-                      applied when the working copy opens; the verified imported copy remains
-                      unchanged.
+                      applied when the working copy opens; the imported copy remains unchanged.
                     </Typography>
                     <FormControlLabel
                       control={
