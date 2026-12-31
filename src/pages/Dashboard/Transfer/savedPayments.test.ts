@@ -35,8 +35,8 @@ function fixture() {
   const wallet = {
     getPublicKey: vi.fn(async () => ({ publicKey: owner.toString() })),
     getNetwork: vi.fn(async () => ({ network: 'testnet' })),
-    listActions: vi.fn(async () => ({
-      totalActions: 1, actions: [{ isOutgoing: true, labels: [`peacock send ${id}`] }]
+    listActions: vi.fn<WalletInterface['listActions']>(async () => ({
+      totalActions: 1, actions: [{ isOutgoing: true, labels: [`peacock send ${id}`], txid: 'ab'.repeat(32), satoshis: -25, status: 'unproven', description: 'PeerPay payment', version: 1, lockTime: 0 }]
     })),
     createHmac: vi.fn(async () => ({ hmac: Array<number>(32).fill(0) })),
     createAction: vi.fn(),
@@ -207,6 +207,149 @@ describe('saved PeerPay transfers', () => {
     expect(JSON.parse(relay.sendMessage.mock.calls[0][0].body)).toMatchObject({ ...token.customInstructions, customInstructions: token.customInstructions })
     expect(relay.sendMessage.mock.calls[0]).toEqual(relay.sendMessage.mock.calls[1])
     expect(relay.sendMessage.mock.calls[0][1]).toBe(host)
+    expect(listSavedPayments(store, active.sender, active.chain)).toEqual([])
+  })
+
+  it('retains the exact original when only saving its signed token fails, then retries without signing again', async () => {
+    const { active, store, relay, funding, token, wallet } = fixture()
+    const persist = store.setItem
+    store.setItem = (name, value) => {
+      if (JSON.parse(value).state === 'pending') throw new Error('quota exceeded after signing')
+      persist(name, value)
+    }
+    await expect(sendSavedPayment(active, store, recipient, amount, id, funding, relay)).rejects.toThrow(/signed.*Free some space/)
+    const [saved] = listSavedPayments(store, active.sender, active.chain)
+    expect(saved).toMatchObject({ state: 'pending' })
+    expect(relay.sendMessage).not.toHaveBeenCalled()
+    await expect(deliverSavedPayment(active, store, saved, relay)).rejects.toThrow(/Keep this wallet open/)
+    store.setItem = persist
+    await deliverSavedPayment(active, store, saved, relay)
+    expect(funding.createPaymentToken).toHaveBeenCalledOnce()
+    expect(wallet.signAction).not.toHaveBeenCalled()
+    expect(relay.sendMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: expect.any(String) }), host)
+    expect(JSON.parse(relay.sendMessage.mock.calls[0][0].body)).toMatchObject({ transaction: token.transaction })
+    expect(listSavedPayments(store, active.sender, active.chain)).toEqual([])
+  })
+
+  it('does not replace a changed recovery record with an unsaved in-memory original', async () => {
+    const { active, store, values, relay, funding } = fixture()
+    const persist = store.setItem
+    store.setItem = (name, value) => {
+      if (JSON.parse(value).state === 'pending') throw new Error('quota exceeded')
+      persist(name, value)
+    }
+    await expect(sendSavedPayment(active, store, recipient, amount, id, funding, relay)).rejects.toThrow(/signed/)
+    const [pending] = listSavedPayments(store, active.sender, active.chain)
+    const [name, value] = [...values][0]
+    values.set(name, JSON.stringify({ ...JSON.parse(value), amount: amount + 1 }))
+    store.setItem = persist
+    await expect(deliverSavedPayment(active, store, pending, relay)).rejects.toThrow(/could not be read/)
+    expect(JSON.parse(values.get(name)!).amount).toBe(amount + 1)
+    expect(funding.createPaymentToken).toHaveBeenCalledOnce()
+    expect(relay.sendMessage).not.toHaveBeenCalled()
+  })
+
+  it('reopens a failed post-sign save from the wallet checkpoint and delivers the exact original', async () => {
+    const { run, active, store, values, wallet, relay, pendingSignActions, reference } = quoteFixture()
+    wallet.signAction.mockImplementationOnce(async () => {
+      const signed = Transaction.fromAtomicBEEF(pendingSignActions[reference].tx.toAtomicBEEF())
+      signed.inputs[0].unlockingScript = UnlockingScript.fromHex('51')
+      return { tx: signed.toAtomicBEEF() }
+    })
+    const persist = store.setItem
+    store.setItem = (name, value) => {
+      if (JSON.parse(value).state === 'pending') throw new Error('quota exceeded after signing')
+      persist(name, value)
+    }
+    await expect(run()).rejects.toThrow(/signed.*Free some space/)
+    expect(wallet.signAction).toHaveBeenCalledOnce()
+    expect(relay.sendMessage).not.toHaveBeenCalled()
+    const signed = Transaction.fromAtomicBEEF((await wallet.signAction.mock.results[0].value).tx)
+    // A new Storage wrapper models reopening, without the old in-memory token.
+    const reopened = { ...store, setItem: persist }
+    const [original] = listSavedPayments(reopened, active.sender, active.chain)
+    expect(original).toMatchObject({ state: 'creating', checkpoint: { reference } })
+    wallet.listActions.mockResolvedValue({ totalActions: 1, actions: [{ isOutgoing: true,
+      labels: [`peacock send ${id}`], txid: signed.id('hex'), status: 'unproven', satoshis: -25, description: 'PeerPay payment', version: 1, lockTime: 0 }] })
+    const getBeefForTransaction = vi.fn(async () => ({ toBinaryAtomic: (txid: string) => {
+      expect(txid).toBe(signed.id('hex'))
+      return signed.toAtomicBEEF()
+    } }))
+    Object.assign(wallet, { storage: { runAsStorageProvider: async (read: (provider: unknown) => Promise<unknown>) => read({ getBeefForTransaction }) } })
+    await expect(checkSavedPayment(active, reopened, original)).resolves.toMatch(/Original payment recovered.*same payment/)
+    expect(getBeefForTransaction).toHaveBeenCalledExactlyOnceWith(signed.id('hex'), { ignoreServices: true, ignoreNewProven: true })
+    const [pending] = listSavedPayments(reopened, active.sender, active.chain)
+    expect(pending.state).toBe('pending')
+    await deliverSavedPayment(active, reopened, pending, relay)
+    expect(wallet.createAction).toHaveBeenCalledOnce()
+    expect(wallet.signAction).toHaveBeenCalledOnce()
+    expect(relay.sendMessage).toHaveBeenCalledOnce()
+    expect(Transaction.fromAtomicBEEF(JSON.parse(relay.sendMessage.mock.calls[0][0].body).transaction).id('hex')).toBe(signed.id('hex'))
+    expect([...values.values()].map(value => JSON.parse(value).state)).toEqual(['delivered'])
+  })
+
+  it.each(['missing', 'ambiguous', 'wrong transaction', 'changed template', 'unsigned', 'profile', 'network'])('refuses %s recovery without signing or delivering again', async failure => {
+    const { run, active, store, wallet, relay, pendingSignActions, reference } = quoteFixture()
+    wallet.signAction.mockImplementationOnce(async () => {
+      const signed = Transaction.fromAtomicBEEF(pendingSignActions[reference].tx.toAtomicBEEF())
+      signed.inputs[0].unlockingScript = UnlockingScript.fromHex('51')
+      throw Object.assign(new Error('sign response lost'), { signed })
+    })
+    await expect(run()).rejects.toThrow(/Don’t pay again/)
+    const [original] = listSavedPayments(store, active.sender, active.chain)
+    expect(original.checkpoint?.reference).toBe(reference)
+    const rejected = await wallet.signAction.mock.results[0].value.catch((error: Error & { signed: Transaction }) => error.signed)
+    const signed = Transaction.fromAtomicBEEF(rejected.toAtomicBEEF())
+    if (failure === 'changed template') signed.outputs[0].satoshis += 1
+    if (failure === 'unsigned') signed.inputs[0].unlockingScript = new UnlockingScript([])
+    const history = { totalActions: 1, actions: [{ isOutgoing: true, labels: [`peacock send ${id}`],
+      txid: signed.id('hex'), status: 'unproven' as const, satoshis: -25, description: 'PeerPay payment', version: 1, lockTime: 0 }] }
+    if (failure === 'missing') { history.totalActions = 0; history.actions = [] }
+    if (failure === 'ambiguous') { history.totalActions = 2; history.actions = [history.actions[0], history.actions[0]] }
+    if (failure === 'wrong transaction') history.actions[0].txid = 'ff'.repeat(32)
+    wallet.listActions.mockResolvedValue(history)
+    Object.assign(wallet, { storage: { runAsStorageProvider: async (read: (provider: unknown) => Promise<unknown>) => read({ getBeefForTransaction: async () => ({ toBinaryAtomic: () => signed.toAtomicBEEF() }) }) } })
+    if (failure === 'profile') wallet.getPublicKey.mockResolvedValueOnce({ publicKey: recipient })
+    if (failure === 'network') wallet.getNetwork.mockResolvedValueOnce({ network: 'mainnet' })
+    await expect(checkSavedPayment(active, store, original)).rejects.toThrow()
+    expect(listSavedPayments(store, active.sender, active.chain)).toEqual([original])
+    expect(wallet.createAction).toHaveBeenCalledOnce()
+    expect(wallet.signAction).toHaveBeenCalledOnce()
+    expect(relay.sendMessage).not.toHaveBeenCalled()
+    await expect(run()).rejects.toThrow(/already saved/)
+  })
+
+  it('recovers a lost signing reply by checking its exact local action before allowing delivery', async () => {
+    const { run, active, store, wallet, relay, pendingSignActions, reference } = quoteFixture()
+    let originalTx: Transaction
+    wallet.signAction.mockImplementationOnce(async () => {
+      originalTx = Transaction.fromAtomicBEEF(pendingSignActions[reference].tx.toAtomicBEEF())
+      originalTx.inputs[0].unlockingScript = UnlockingScript.fromHex('51')
+      throw new Error('sign response lost after storage commit')
+    })
+    await expect(run()).rejects.toThrow(/Don’t pay again/)
+    const [original] = listSavedPayments(store, active.sender, active.chain)
+    wallet.listActions.mockResolvedValue({ totalActions: 1, actions: [{ isOutgoing: true, labels: [`peacock send ${id}`], txid: originalTx!.id('hex'), status: 'unproven', satoshis: -25, description: 'PeerPay payment', version: 1, lockTime: 0 }] })
+    Object.assign(wallet, { storage: { runAsStorageProvider: async (read: (provider: unknown) => Promise<unknown>) => read({ getBeefForTransaction: async () => ({ toBinaryAtomic: () => originalTx!.toAtomicBEEF() }) }) } })
+    await expect(checkSavedPayment(active, store, original)).resolves.toMatch(/Original payment recovered/)
+    const [pending] = listSavedPayments(store, active.sender, active.chain)
+    await deliverSavedPayment(active, store, pending, relay)
+    expect(wallet.createAction).toHaveBeenCalledOnce()
+    expect(wallet.signAction).toHaveBeenCalledOnce()
+    expect(relay.sendMessage).toHaveBeenCalledOnce()
+  })
+
+  it('stops before signing if its recovery checkpoint cannot be saved', async () => {
+    const { run, active, store, wallet, relay, abortAction } = quoteFixture()
+    const persist = store.setItem
+    store.setItem = (name, value) => {
+      if (JSON.parse(value).checkpoint) throw new Error('checkpoint storage unavailable')
+      persist(name, value)
+    }
+    await expect(run()).rejects.toBeInstanceOf(SavedPaymentNotSent)
+    expect(wallet.signAction).not.toHaveBeenCalled()
+    expect(abortAction).toHaveBeenCalledOnce()
+    expect(relay.sendMessage).not.toHaveBeenCalled()
     expect(listSavedPayments(store, active.sender, active.chain)).toEqual([])
   })
 

@@ -1,4 +1,4 @@
-import { P2PKH, PublicKey, Transaction, type WalletInterface } from '@bsv/sdk'
+import { Hash, P2PKH, PublicKey, Transaction, Utils, type WalletInterface } from '@bsv/sdk'
 import { allowedDeliveryHost, resolvePaymentRoute } from './paymentRoute'
 import { normalizeBRC100ByteArray } from '@bsv/sdk/wallet/BRC100ByteEncoding'
 import { decodePeerPayBody, encodePeerPayBody, PeerPayClient, STANDARD_PAYMENT_MESSAGEBOX, type PaymentToken } from '@bsv/message-box-client'
@@ -28,6 +28,14 @@ export class SavedPaymentNotSent extends SavedPaymentError {
   }
 }
 
+type PaymentCheckpoint = {
+  reference: string
+  templateHash: string
+  outputIndex: number
+  derivationPrefix: string
+  derivationSuffix: string
+}
+
 type QuoteState = {
   review: NonNullable<ActivePaymentWallet['reviewExactCost']>
   cancelled: boolean
@@ -47,6 +55,7 @@ export type SavedPayment = {
   deliveryHost?: string
   state: 'creating' | 'pending' | 'delivered'
   body?: string
+  checkpoint?: PaymentCheckpoint
 }
 
 const identityKey = /^0[23][0-9a-f]{64}$/
@@ -58,6 +67,27 @@ const retryDelivery = 'Retrying delivery uses the same payment. You won’t pay 
 export const deliveryUnknown = `Couldn’t verify delivery. ${retryDelivery}`
 const duplicate = 'Message Box send failed with HTTP 400 (ERR_DUPLICATE_MESSAGE).'
 const sending = new Set<string>()
+// Keep the returned original available if the device cannot persist it. The
+// pre-sign checkpoint also permits local wallet recovery after reopening.
+const unsavedOriginals = new WeakMap<Store, Map<string, SavedPayment>>()
+function originals(store: Store): Map<string, SavedPayment> {
+  let entries = unsavedOriginals.get(store)
+  if (!entries) { entries = new Map(); unsavedOriginals.set(store, entries) }
+  return entries
+}
+function templateHash(tx: Transaction): string {
+  return Utils.toHex(Hash.sha256(Utils.toArray(JSON.stringify([
+    tx.version, tx.lockTime,
+    tx.inputs.map(input => [input.sourceTXID ?? input.sourceTransaction?.id('hex'), input.sourceOutputIndex, input.sequence]),
+    tx.outputs.map(output => [output.satoshis, output.lockingScript.toHex()])
+  ]), 'utf8')))
+}
+function validCheckpoint(value: PaymentCheckpoint): boolean {
+  return value && typeof value.reference === 'string' && value.reference.length > 0 &&
+    value.reference.length <= 4096 && /^[0-9a-f]{64}$/.test(value.templateHash) &&
+    Number.isSafeInteger(value.outputIndex) && value.outputIndex >= 0 &&
+    [value.derivationPrefix, value.derivationSuffix].every(v => typeof v === 'string' && v.length > 0 && v.length <= 399 && !/\s/.test(v))
+}
 
 const key = (payment: SavedPayment) => savedPaymentStoragePrefix(payment.sender, payment.chain) + payment.id
 const label = (payment: SavedPayment) => `peacock send ${payment.id}`
@@ -71,7 +101,8 @@ function read(store: Store, name: string, sender: string, chain: WalletChain): S
         payment.host !== resolveWalletEnvironment(chain).messageBoxHost || key(payment) !== name ||
         !Number.isSafeInteger(payment.amount) || payment.amount <= 0 ||
         !['creating', 'pending', 'delivered'].includes(payment.state) ||
-        (payment.state === 'pending' ? typeof payment.body !== 'string' : payment.body !== undefined)) {
+        (payment.state === 'pending' ? typeof payment.body !== 'string' : payment.body !== undefined) ||
+        (payment.checkpoint !== undefined && !validCheckpoint(payment.checkpoint))) {
       throw new SavedPaymentError(unreadablePayments)
     }
     return payment
@@ -80,13 +111,23 @@ function read(store: Store, name: string, sender: string, chain: WalletChain): S
   }
 }
 
+function readWithOriginal(store: Store, name: string, sender: string, chain: WalletChain): SavedPayment {
+  const saved = read(store, name, sender, chain)
+  const original = originals(store).get(name)
+  if (!original || saved.state === 'delivered') return saved
+  const identity = ({ state: _state, body: _body, ...value }: SavedPayment) => value
+  if (JSON.stringify(identity(saved)) !== JSON.stringify(identity(original)) ||
+      (saved.state === 'pending' && saved.body !== original.body)) throw new SavedPaymentError(unreadablePayments)
+  return original
+}
+
 export function listSavedPayments(store: Store, sender: string, chain: WalletChain): SavedPayment[] {
   if (!identityKey.test(sender)) return []
   const scope = savedPaymentStoragePrefix(sender, chain)
   const results: SavedPayment[] = []
   for (let i = 0; i < store.length; i++) {
     const name = store.key(i)
-    if (name?.startsWith(scope)) results.push(read(store, name, sender, chain))
+    if (name?.startsWith(scope)) results.push(readWithOriginal(store, name, sender, chain))
   }
   return results.filter(payment => payment.state !== 'delivered')
 }
@@ -141,12 +182,13 @@ function inspectPlan(wallet: Wallet, reference: string, unsigned: Transaction, r
   return { plan, quote: Object.freeze({ recipientAmount, total: plan.amount, networkFee, storageFee }) }
 }
 
-function client(active: ActivePaymentWallet, funding?: SavedPayment, quoteState?: QuoteState): PeerPayClient {
+function client(active: ActivePaymentWallet, funding?: SavedPayment, quoteState?: QuoteState, store?: Store): PeerPayClient {
   const blocked = async () => { throw new SavedPaymentError('Retrying delivery cannot create another payment.') }
   let created = false
   let reference: string | undefined
   let unsigned: Transaction | undefined
   let signing = false
+  let requestedOutput: NonNullable<Parameters<WalletInterface['createAction']>[0]['outputs']>[number] | undefined
   const walletClient = new Proxy(active.wallet, {
     get(target, property) {
       if (!funding && ['createAction', 'signAction', 'internalizeAction', 'abortAction'].includes(String(property))) return blocked
@@ -156,6 +198,7 @@ function client(active: ActivePaymentWallet, funding?: SavedPayment, quoteState?
           if (created || (quoteState && (args.options?.signAndProcess !== false ||
               args.outputs?.length !== 1 || args.outputs[0].satoshis !== funding.amount))) throw new SavedPaymentError(uncertainPayment)
           created = true
+          requestedOutput = args.outputs?.length === 1 ? args.outputs[0] : undefined
           let result: Awaited<ReturnType<WalletInterface['createAction']>>
           try {
             result = await target.createAction({ ...args, labels: [...(args.labels ?? []), label(funding)] }, originator)
@@ -170,7 +213,7 @@ function client(active: ActivePaymentWallet, funding?: SavedPayment, quoteState?
             throw error
           }
           reference = result.signableTransaction?.reference
-          if (quoteState && result.signableTransaction) {
+          if (result.signableTransaction) {
             try { unsigned = Transaction.fromAtomicBEEF(result.signableTransaction.tx) } catch { /* validated by the SDK */ }
           }
           return result
@@ -194,8 +237,20 @@ function client(active: ActivePaymentWallet, funding?: SavedPayment, quoteState?
                 current.quote.networkFee !== previous.quote.networkFee || current.quote.storageFee !== previous.quote.storageFee) {
               throw new SavedPaymentError('The reviewed payment changed before signing.')
             }
-            quoteState.signingStarted = true
           }
+          // Write the recoverable intent before the sole signature. This is
+          // small and contains no signed payload or additional database.
+          if (!store || !unsigned || !requestedOutput) throw new SavedPaymentError('The payment recovery record is unavailable.')
+          const metadata = JSON.parse(requestedOutput.customInstructions ?? 'null')
+          const outputIndex = unsigned.outputs.findIndex(output => output.satoshis === funding.amount &&
+            output.lockingScript.toHex() === requestedOutput?.lockingScript)
+          const checkpoint: PaymentCheckpoint = { reference, templateHash: templateHash(unsigned), outputIndex,
+            derivationPrefix: metadata?.derivationPrefix, derivationSuffix: metadata?.derivationSuffix }
+          if (!validCheckpoint(checkpoint) || metadata?.payee !== funding.recipient) throw new SavedPaymentError(uncertainPayment)
+          if (store.getItem(key(funding)) !== JSON.stringify(funding)) throw new SavedPaymentError(uncertainPayment)
+          save(store, { ...funding, checkpoint })
+          funding.checkpoint = checkpoint
+          if (quoteState) quoteState.signingStarted = true
           return await target.signAction(args, originator)
         }
       }
@@ -225,6 +280,12 @@ export async function deliverSavedPayment(active: ActivePaymentWallet, store: St
   sending.add(name)
   try {
     await requireWallet(active)
+    const retained = originals(store).get(name)
+    if (retained && readWithOriginal(store, name, active.sender, active.chain).state !== 'delivered') {
+      if (JSON.stringify(retained) !== JSON.stringify(payment)) throw new SavedPaymentError('Review the saved payment again before retrying.')
+      try { save(store, retained); originals(store).delete(name) }
+      catch { throw new SavedPaymentError('This device couldn’t save recovery details. Keep this wallet open, free some space and retry delivery. You won’t pay twice.') }
+    }
     const current = read(store, name, active.sender, active.chain)
     if (current.state === 'delivered') return
     if (current.state !== 'pending' || current.body == null || JSON.stringify(current) !== JSON.stringify(payment)) {
@@ -278,11 +339,14 @@ export async function sendSavedPayment(
   let pending: SavedPayment
   const quoteState: QuoteState | undefined = active.reviewExactCost ? { review: active.reviewExactCost, cancelled: false, abortConfirmed: false, signingStarted: false } : undefined
   try {
-    const token = await (funding ?? client(active, payment, quoteState)).createPaymentToken({ recipient, amount })
+    const token = await (funding ?? client(active, payment, quoteState, store)).createPaymentToken({ recipient, amount })
     // Once funding responds, retain its exact token before another wallet call can fail.
     pending = { ...payment, state: 'pending', body: encodePeerPayBody(token) }
-    save(store, pending)
-  } catch {
+    originals(store).set(key(pending), pending)
+    try { save(store, pending); originals(store).delete(key(pending)) }
+    catch { throw new SavedPaymentError('The payment is signed, but this device couldn’t save delivery details. Free some space, then retry this saved payment. You won’t pay twice.') }
+  } catch (error) {
+    if (originals(store).has(key(payment))) throw error
     if ((quoteState?.abortConfirmed || quoteState?.shortfall) && !quoteState.signingStarted && store.getItem(key(payment)) === JSON.stringify(payment)) {
       try { store.removeItem(key(payment)) }
       catch { throw new SavedPaymentError('No payment was sent. This transfer could not be removed from saved transfers.') }
@@ -302,8 +366,12 @@ export async function sendSavedPayment(
 export async function checkSavedPayment(active: ActivePaymentWallet, store: Store, payment: SavedPayment): Promise<string> {
   await requireWallet(active)
   if (payment.sender !== active.sender || payment.chain !== active.chain || payment.host !== active.host ||
-      JSON.stringify(read(store, key(payment), active.sender, active.chain)) !== JSON.stringify(payment)) {
+      JSON.stringify(readWithOriginal(store, key(payment), active.sender, active.chain)) !== JSON.stringify(payment)) {
     throw new SavedPaymentError('Open the original sending wallet to check this payment.')
+  }
+  if (payment.state === 'creating' && payment.checkpoint && active.wallet instanceof Wallet) {
+    await recoverSignedPayment(active, store, payment)
+    return `Original payment recovered. ${retryDelivery}`
   }
   const match = label(payment)
   const history = await active.wallet.listActions({ labels: [match], labelQueryMode: 'all', includeLabels: true, limit: 2 }, active.originator)
@@ -315,4 +383,33 @@ export async function checkSavedPayment(active: ActivePaymentWallet, store: Stor
       : 'Wallet record found. Ask the recipient if they received it. Don’t pay again.'
   }
   return `Couldn’t match a wallet record. ${checkOriginal}`
+}
+
+/** Read the labelled signed original locally. Never signs or requests a replacement. */
+async function recoverSignedPayment(active: ActivePaymentWallet, store: Store, payment: SavedPayment): Promise<void> {
+  if (!(active.wallet instanceof Wallet) || !payment.checkpoint) throw new SavedPaymentError(uncertainPayment)
+  const checkpoint = payment.checkpoint
+  const history = await active.wallet.listActions({ labels: [label(payment)], labelQueryMode: 'all', includeLabels: true, limit: 2 }, active.originator)
+  await requireWallet(active)
+  const action = history.actions[0]
+  if (history.totalActions !== 1 || history.actions.length !== 1 || !action.isOutgoing ||
+      !action.labels?.includes(label(payment)) || !/^[0-9a-f]{64}$/.test(action.txid) ||
+      !['sending', 'unprocessed', 'unproven', 'completed'].includes(action.status)) throw new SavedPaymentError(uncertainPayment)
+  const transaction = await active.wallet.storage.runAsStorageProvider(async provider => {
+    const beef = await provider.getBeefForTransaction(action.txid, { ignoreServices: true, ignoreNewProven: true })
+    return beef.toBinaryAtomic(action.txid)
+  })
+  await requireWallet(active)
+  const tx = Transaction.fromAtomicBEEF(transaction)
+  if (tx.id('hex') !== action.txid || templateHash(tx) !== checkpoint.templateHash ||
+      !tx.inputs.length || tx.inputs.some(input => !input.unlockingScript?.toHex())) throw new SavedPaymentError(uncertainPayment)
+  const token: PaymentToken = { amount: payment.amount, transaction, outputIndex: checkpoint.outputIndex,
+    customInstructions: { derivationPrefix: checkpoint.derivationPrefix, derivationSuffix: checkpoint.derivationSuffix } }
+  await verifyToken(active, payment, token)
+  await requireWallet(active)
+  if (JSON.stringify(read(store, key(payment), active.sender, active.chain)) !== JSON.stringify(payment)) throw new SavedPaymentError(uncertainPayment)
+  const pending: SavedPayment = { ...payment, state: 'pending', body: encodePeerPayBody(token) }
+  originals(store).set(key(pending), pending)
+  try { save(store, pending); originals(store).delete(key(pending)) }
+  catch { throw new SavedPaymentError('This device couldn’t save recovery details. Keep this wallet open, free some space and retry delivery. You won’t pay twice.') }
 }
