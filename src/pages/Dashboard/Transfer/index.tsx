@@ -34,6 +34,7 @@ import { parseReceivingLink, receivingLink } from './paymentRoute'
 import { permissionActionColors } from '../../../components/Theme'
 import type { PeerPayClient, IncomingPayment } from '@bsv/message-box-client'
 import { watchReceiveInbox } from './watchReceiveInbox'
+import { notifyWalletActivityCommitted, notifyWalletBalanceUpdated } from '../../../walletBalanceEvents'
 import { PaymentInbox } from './paymentInbox'
 import type { IdentityClient, WalletInterface } from '@bsv/sdk'
 import { Wallet } from '@bsv/wallet-toolbox-client'
@@ -577,7 +578,7 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, amount
   )
 }
 
-import { readReceiptAttempts, rememberReceiptAttempt, forgetReceiptAttempt, type ReceiptAttempt } from './receiptAttempts'
+import { readReceiptAttempts, rememberReceiptAttempt, forgetReceiptAttempt, verifyReceiptAttempt, type ReceiptAttempt } from './receiptAttempts'
 
 type PaymentListProps = {
   payments: IncomingPayment[]
@@ -585,6 +586,7 @@ type PaymentListProps = {
   unchecked: IncomingPayment[]
   onRefresh: () => Promise<void>
   onAccept: (payment: IncomingPayment) => ReturnType<typeof receivePayment>
+  onCheckReceipt: (attempt: ReceiptAttempt) => Promise<boolean>
   peerPay: PeerPayClient | null
   loading: boolean
   identityClient: IdentityClient | null
@@ -595,7 +597,7 @@ type PaymentListProps = {
   receiptStore?: Storage
 }
 
-export function PaymentList({ payments, credited, unchecked, onRefresh, onAccept, peerPay, loading, identityClient, chain, unavailable, onSendBack, receiptOwner, receiptStore: requestedReceiptStore }: PaymentListProps) {
+export function PaymentList({ payments, credited, unchecked, onRefresh, onAccept, onCheckReceipt, peerPay, loading, identityClient, chain, unavailable, onSendBack, receiptOwner, receiptStore: requestedReceiptStore }: PaymentListProps) {
   const receiptStore = useMemo(() => {
     if (requestedReceiptStore) return requestedReceiptStore
     try { return typeof localStorage === 'undefined' ? undefined : localStorage }
@@ -608,6 +610,9 @@ export function PaymentList({ payments, credited, unchecked, onRefresh, onAccept
   const [receiving, setReceiving] = useState<IncomingPayment>()
   const [confirmed, setConfirmed] = useState<Set<string>>(() => new Set())
   const [received, setReceived] = useState<{ payment: IncomingPayment; previous: boolean }>()
+  const [verifiedReceipt, setVerifiedReceipt] = useState<ReceiptAttempt>()
+  const [checking, setChecking] = useState<string>()
+  const [checkAdvice, setCheckAdvice] = useState<{ output: string; message: string }>()
   const [initialAttempts] = useState(() => {
     try { return { attempts: readReceiptAttempts(requireReceiptStore(), receiptOwner, chain), error: '' } }
     catch { return { attempts: [] as ReceiptAttempt[], error: 'Couldn’t read saved receipt checks. Check your wallet activity before receiving again.' } }
@@ -661,10 +666,14 @@ export function PaymentList({ payments, credited, unchecked, onRefresh, onAccept
 
   useEffect(() => {
     const creditedOutputs = new Set(credited.map(paymentOutput))
-    const remaining = uncertain.filter(payment => !creditedOutputs.has(payment.output))
+    const verified = (row: ReceiptAttempt) => credited.some(payment => paymentOutput(payment) === row.output &&
+      payment.sender === row.sender && payment.token.amount === row.amount &&
+      (!row.derivationPrefix || (payment.token.customInstructions.derivationPrefix === row.derivationPrefix &&
+        payment.token.customInstructions.derivationSuffix === row.derivationSuffix)))
+    const remaining = uncertain.filter(payment => !verified(payment))
     if (remaining.length !== uncertain.length) {
       try {
-        for (const row of uncertain) if (creditedOutputs.has(row.output)) forgetReceiptAttempt(requireReceiptStore(), receiptOwner, chain, row.output)
+        for (const row of uncertain) if (verified(row)) forgetReceiptAttempt(requireReceiptStore(), receiptOwner, chain, row.output)
         setUncertain(remaining)
       } catch { setReceiptError('Couldn’t update the saved receipt check. Check your wallet activity.') }
     }
@@ -680,7 +689,11 @@ export function PaymentList({ payments, credited, unchecked, onRefresh, onAccept
     setRetryable(undefined)
     setReceived(undefined)
     let saved = false
-    const attempt: ReceiptAttempt = { version: 1, output, amount: payment.token.amount, sender: payment.sender }
+    const attempt: ReceiptAttempt = {
+      version: 1, output, amount: payment.token.amount, sender: payment.sender,
+      derivationPrefix: payment.token.customInstructions?.derivationPrefix,
+      derivationSuffix: payment.token.customInstructions?.derivationSuffix
+    }
     try {
       rememberReceiptAttempt(requireReceiptStore(), receiptOwner, chain, attempt)
       saved = true
@@ -708,6 +721,30 @@ export function PaymentList({ payments, credited, unchecked, onRefresh, onAccept
     }
   }
 
+  const checkReceipt = async (attempt: ReceiptAttempt) => {
+    if (!receiptOwner || accepting.current || loading || unavailable || receiptError) return
+    accepting.current = true
+    setChecking(attempt.output)
+    setCheckAdvice(undefined)
+    try {
+      if (await onCheckReceipt(attempt) !== true) {
+        setCheckAdvice({ output: attempt.output, message: 'Not yet verified in this wallet. Check Activity. Don’t ask for another payment.' })
+        return
+      }
+      forgetReceiptAttempt(requireReceiptStore(), receiptOwner, chain, attempt.output)
+      setUncertain(previous => previous.filter(row => row.output !== attempt.output))
+      setConfirmed(previous => new Set(previous).add(attempt.output))
+      setVerifiedReceipt(attempt)
+      notifyWalletActivityCommitted()
+      notifyWalletBalanceUpdated()
+    } catch {
+      setCheckAdvice({ output: attempt.output, message: 'Couldn’t verify the original payment. Check Activity. Don’t ask for another payment.' })
+    } finally {
+      accepting.current = false
+      setChecking(undefined)
+    }
+  }
+
   const shortKey = (value: string) => value.length > 16 ? `${value.slice(0, 8)}…${value.slice(-6)}` : value
 
   const amountText = (payment: IncomingPayment) => `${payment.token.amount.toLocaleString()} ${chain === 'ttn' ? 'test sats' : 'sats'}`
@@ -721,7 +758,7 @@ export function PaymentList({ payments, credited, unchecked, onRefresh, onAccept
     <Paper elevation={2} sx={{ p: 2, width: '100%', overflowWrap: 'anywhere' }}>
       <Box display="flex" justifyContent="space-between" alignItems="center" flexWrap="wrap" mb={1}>
         <Typography component="h2" variant="h6">Incoming payments</Typography>
-        <Button sx={{ minHeight: 44 }} onClick={() => { checkAttempts(); void onRefresh() }} disabled={loading || !!receiving}>
+        <Button sx={{ minHeight: 44 }} onClick={() => { checkAttempts(); void onRefresh() }} disabled={loading || !!receiving || !!checking}>
           Refresh
         </Button>
       </Box>
@@ -745,7 +782,8 @@ export function PaymentList({ payments, credited, unchecked, onRefresh, onAccept
         </Alert>
       )}
       {retryable && <Alert role="status" severity="info">Payment needs another review. Refresh to check it again.</Alert>}
-      {uncertain.map(payment => <Alert key={payment.output} severity="warning">{payment.amount.toLocaleString()} {chain === 'ttn' ? 'test sats' : 'sats'} from {shortKey(payment.sender)}. {PEER_PAY_ACCEPTANCE_ERROR_MESSAGE} <Button sx={{ minHeight: 44 }} disabled={loading || !!receiving} onClick={() => { checkAttempts(); void onRefresh() }}>Check wallet record</Button></Alert>)}
+      {uncertain.map(payment => <Alert key={payment.output} severity="warning">{payment.amount.toLocaleString()} {chain === 'ttn' ? 'test sats' : 'sats'} from {shortKey(payment.sender)}. {PEER_PAY_ACCEPTANCE_ERROR_MESSAGE} <Button sx={{ minHeight: 44 }} disabled={loading || !!receiving || !!checking || unavailable || !!receiptError} onClick={() => { void checkReceipt(payment) }}>{checking === payment.output ? 'Checking wallet record…' : 'Check wallet record'}</Button>{checkAdvice?.output === payment.output && <Typography role="status">{checkAdvice.message}</Typography>}</Alert>)}
+      {verifiedReceipt && <Alert role="status" severity="info">You already received {verifiedReceipt.amount.toLocaleString()} {chain === 'ttn' ? 'test sats' : 'sats'} from {shortKey(verifiedReceipt.sender)} in this wallet. No money moved this time.</Alert>}
       {received && (
         <Alert role="status" severity={received.previous ? 'info' : 'success'} sx={{ overflowWrap: 'anywhere' }}>
           {received.previous ? (
@@ -761,13 +799,13 @@ export function PaymentList({ payments, credited, unchecked, onRefresh, onAccept
         </Alert>
       )}
       {pending.length === 0 ? (
-        !earlier.length && !unchecked.length && !uncertain.length && !retryable && !receiptError && !unavailable && !unreadable && !received && !loading && <Alert severity="info" sx={{ mt: 1, borderRadius: 2 }}>No incoming payments yet.</Alert>
+        !earlier.length && !unchecked.length && !uncertain.length && !retryable && !receiptError && !unavailable && !unreadable && !received && !verifiedReceipt && !loading && <Alert severity="info" sx={{ mt: 1, borderRadius: 2 }}>No incoming payments yet.</Alert>
       ) : (
         <Stack spacing={1.5} mt={1}>
           {pending.map(({ payment: p, output }) => {
             const id = String(p.messageId)
             const isAccepting = receiving === p
-            const disableActions = !receiptOwner || !peerPay || Boolean(receiving) || loading || unavailable || !!receiptError
+            const disableActions = !receiptOwner || !peerPay || Boolean(receiving) || !!checking || loading || unavailable || !!receiptError
             const sender = senderDetails[p.sender] ?? { identityKey: p.sender }
 
             return (
@@ -1191,6 +1229,19 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
             credited={reviewed?.credited ?? []}
             unchecked={reviewed?.uncertain ?? []}
             onRefresh={fetchPayments}
+            onCheckReceipt={attempt => {
+              const wallet = walletClientForPeerPay
+              if (!peerPay || currentClient.current !== peerPay || !(wallet instanceof Wallet) ||
+                  !identityKey || (profile && profile !== identityKey) || !showingInbox.current) {
+                throw new Error('Check the active wallet before receiving.')
+              }
+              const storage = wallet.storage
+              return verifyReceiptAttempt({
+                storage,
+                isCurrent: () => currentClient.current === peerPay && wallet.storage === storage &&
+                  wallet.identityKey === identityKey && wallet.chain === environment.chain
+              }, identityKey, attempt)
+            }}
             onAccept={payment => {
               if (!peerPay || currentClient.current !== peerPay || duringRefresh.current ||
                   accepting.current === peerPay || !showingInbox.current) throw new Error('The receiving wallet changed.')

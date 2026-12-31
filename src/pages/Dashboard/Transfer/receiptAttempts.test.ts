@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest'
-import { readReceiptAttempts, rememberReceiptAttempt, forgetReceiptAttempt } from './receiptAttempts'
+import { describe, it, expect, vi } from 'vitest'
+import { readReceiptAttempts, rememberReceiptAttempt, forgetReceiptAttempt, verifyReceiptAttempt } from './receiptAttempts'
 const owner = '02'+'11'.repeat(32), sender='03'+'22'.repeat(32), output='ab'.repeat(32)+'.1'
 function fixture() {
   const values = new Map<string,string>()
@@ -25,5 +25,79 @@ describe('receipt attempts retained across a view restart',()=>{
     rememberReceiptAttempt(store,owner,'ttn',row)
     store.setItem(store.key(0)!,JSON.stringify({...row,amount:0}))
     expect(()=>readReceiptAttempts(store,owner,'ttn')).toThrow(/saved receipt/)
+  })
+})
+
+describe('read-only verification of an unresolved original receipt', () => {
+  const attempt = { version: 1 as const, sender, output, amount: 25, derivationPrefix: 'cHJlZml4', derivationSuffix: 'c3VmZml4' }
+  const credit = { userId: 7, txid: 'ab'.repeat(32), vout: 1, satoshis: 25, senderIdentityKey: sender, derivationPrefix: attempt.derivationPrefix, derivationSuffix: attempt.derivationSuffix, spendable: false }
+  function inboxFixture(initial: Record<string, unknown>[] = [credit]) {
+    let rows = initial
+    const getAuth = vi.fn(async () => ({ userId: 7, identityKey: owner }))
+    const findOutputs = vi.fn(async () => rows)
+    const isCurrent = vi.fn(() => true)
+    return {
+      inbox: { storage: { getAuth, findOutputs } as unknown as Parameters<typeof verifyReceiptAttempt>[0]['storage'], isCurrent },
+      getAuth, findOutputs, isCurrent, setRows(value: Record<string, unknown>[]) { rows = value }
+    }
+  }
+
+  it('resolves a delayed local credit without a relay notice, import, ACK, or spending action', async () => {
+    const fixture = inboxFixture([])
+    expect(await verifyReceiptAttempt(fixture.inbox, owner, attempt)).toBe(false)
+    fixture.setRows([credit])
+    expect(await verifyReceiptAttempt(fixture.inbox, owner.toUpperCase(), attempt)).toBe(true)
+    expect(fixture.findOutputs).toHaveBeenLastCalledWith({
+      partial: { userId: 7, txid: 'ab'.repeat(32), vout: 1 },
+      txStatus: ['completed', 'unproven'], noScript: true, paged: { limit: 2 }
+    })
+    expect(Object.keys(fixture.inbox.storage).sort()).toEqual(['findOutputs', 'getAuth'])
+    // A received output may already be spent. Receipt verification does not require a spendable balance.
+    expect(credit.spendable).toBe(false)
+  })
+
+  it.each([
+    ['userId', 8], ['txid', 'cd'.repeat(32)], ['vout', 0], ['satoshis', 26],
+    ['senderIdentityKey', owner], ['derivationPrefix', 'wrong'], ['derivationSuffix', 'wrong']
+  ])('preserves uncertainty when the stored credit has a mismatched %s', async (field, value) => {
+    const fixture = inboxFixture([{ ...credit, [field]: value }])
+    await expect(verifyReceiptAttempt(fixture.inbox, owner, attempt)).rejects.toThrow()
+  })
+
+  it('does not accept ambiguous or malformed storage rows', async () => {
+    for (const rows of [[credit, credit], [{}]]) {
+      const fixture = inboxFixture(rows)
+      await expect(verifyReceiptAttempt(fixture.inbox, owner, attempt)).rejects.toThrow()
+    }
+  })
+
+  it('rejects a different authenticated identity or owner before the read', async () => {
+    const identityChanged = inboxFixture()
+    identityChanged.getAuth.mockResolvedValue({ userId: 7, identityKey: sender })
+    await expect(verifyReceiptAttempt(identityChanged.inbox, owner, attempt)).rejects.toThrow()
+    expect(identityChanged.findOutputs).not.toHaveBeenCalled()
+    const ownerInvalid = inboxFixture()
+    ownerInvalid.getAuth.mockResolvedValue({ userId: 0, identityKey: owner })
+    await expect(verifyReceiptAttempt(ownerInvalid.inbox, owner, attempt)).rejects.toThrow()
+    expect(ownerInvalid.findOutputs).not.toHaveBeenCalled()
+  })
+
+  it('rejects a wallet or authenticated owner change while the local read is pending', async () => {
+    const ownerChanged = inboxFixture()
+    ownerChanged.getAuth.mockResolvedValueOnce({ userId: 7, identityKey: owner }).mockResolvedValue({ userId: 8, identityKey: owner })
+    await expect(verifyReceiptAttempt(ownerChanged.inbox, owner, attempt)).rejects.toThrow()
+    const selectionChanged = inboxFixture()
+    selectionChanged.findOutputs.mockImplementation(async () => { selectionChanged.isCurrent.mockReturnValue(false); return [credit] })
+    await expect(verifyReceiptAttempt(selectionChanged.inbox, owner, attempt)).rejects.toThrow()
+  })
+
+  it('retains legacy markers without deriving a receipt from incomplete metadata', async () => {
+    const legacyInbox = inboxFixture()
+    const legacy = { version: 1 as const, sender, output, amount: 25 }
+    expect(await verifyReceiptAttempt(legacyInbox.inbox, owner, legacy)).toBe(false)
+    expect(legacyInbox.findOutputs).not.toHaveBeenCalled()
+    const store = fixture()
+    rememberReceiptAttempt(store, owner, 'ttn', legacy)
+    expect(readReceiptAttempts(store, owner, 'ttn')).toEqual([legacy])
   })
 })

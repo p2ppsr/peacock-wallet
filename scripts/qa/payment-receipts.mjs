@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { LockingScript, PrivateKey, Transaction, UnlockingScript } from '@bsv/sdk';
 import { PaymentList } from '../../src/pages/Dashboard/Transfer/index.tsx';
 import { PaymentNotImported } from '../../src/pages/Dashboard/Transfer/peerPayAcceptance.ts';
+import { readReceiptAttempts, verifyReceiptAttempt } from '../../src/pages/Dashboard/Transfer/receiptAttempts.ts';
 
 export async function runPaymentReceiptQA(report = () => {}, observe = async () => {}) {
   const checks = [];
@@ -67,6 +68,7 @@ export async function runPaymentReceiptQA(report = () => {}, observe = async () 
         return 'received';
       },
       peerPay: {},
+      onCheckReceipt: async () => false,
       loading: false,
       identityClient: null,
       chain: 'ttn',
@@ -195,11 +197,58 @@ export async function runPaymentReceiptQA(report = () => {}, observe = async () 
     );
     check(!accept(), 'verified credit does not offer another import');
 
+    const owner = PrivateKey.fromHex('03').toPublicKey().toString();
+    let localRows = [];
+    let storageChecks = 0;
+    const storage = {
+      getAuth: async () => ({ userId: 4, identityKey: owner }),
+      findOutputs: async () => { storageChecks++; return localRows; },
+    };
+    render({
+      payments: [payment], credited: [],
+      onAccept: async () => { acceptCalls++; throw Error('Receipt response lost after relay removal'); },
+      onRefresh: async () => { refreshCalls++; render({ payments: [] }, 'relay-removed'); },
+      onCheckReceipt: attempt => verifyReceiptAttempt({ storage, isCurrent: () => true }, owner, attempt),
+    }, 'relay-removed');
+    (await waitFor(() => accept() && !accept().disabled && accept())).click();
+    await waitFor(() => host.textContent.includes('Couldn’t confirm receipt'));
+    render({ payments: [] }, 'relay-removed-reloaded');
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    await waitFor(() => host.textContent.includes('Couldn’t confirm receipt'));
+    const checkRecord = () => [...host.querySelectorAll('button')].find(button => button.textContent === 'Check wallet record');
+    const beforeCheck = acceptCalls;
+    (await waitFor(() => checkRecord() && !checkRecord().disabled && checkRecord())).click();
+    await waitFor(() => host.textContent.includes('Not yet verified'));
+    check(!!checkRecord() && !accept() && readReceiptAttempts(localStorage, owner, 'ttn').length === 1,
+      'an empty relay after reload retains the original check while its local credit is absent');
+    const credit = {
+      userId: 4, txid: tx.id('hex'), vout: 1, satoshis: 25, senderIdentityKey: payment.sender,
+      ...payment.token.customInstructions, spendable: false,
+    };
+    localRows = [{ ...credit, satoshis: 26 }];
+    (await waitFor(() => checkRecord() && !checkRecord().disabled && checkRecord())).click();
+    await waitFor(() => host.textContent.includes('Couldn’t verify the original payment'));
+    check(readReceiptAttempts(localStorage, owner, 'ttn').length === 1 && !accept(),
+      'a mismatched local credit leaves the original payment protected');
+    localRows = [credit];
+    (await waitFor(() => checkRecord() && !checkRecord().disabled && checkRecord())).click();
+    await waitFor(() => host.textContent.includes('No money moved this time.'));
+    check(!checkRecord() && !host.textContent.includes('Couldn’t confirm receipt') && !host.textContent.includes('No incoming payments yet.') &&
+      readReceiptAttempts(localStorage, owner, 'ttn').length === 0,
+      'a delayed original local credit clears uncertainty and announces receipt without an empty-state contradiction');
+    check(acceptCalls === beforeCheck && storageChecks === 3,
+      'checking a removed relay notice reads storage only without another import or acknowledgement');
+    render({ payments: [refreshed] }, 'relay-removed-reloaded');
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    check(!accept(), 'a matching relay redelivery stays non-actionable after the original receipt check');
+    await observe(host);
+
     const beforeUnavailable = acceptCalls;
-    render({ payments: [payment], credited: [], receiptStore: {
+    render({ payments: [payment], credited: [], onRefresh: async () => { refreshCalls++; }, receiptStore: {
       length: 0, key() { return null; }, getItem() { return null; }, removeItem() {}, setItem() { throw Error('Full'); }
     } }, 'unavailable-receipt-store');
-    (await waitFor(accept)).click();
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    (await waitFor(() => accept() && !accept().disabled && accept())).click();
     await waitFor(() => host.textContent.includes('No import was started.'));
     check(acceptCalls === beforeUnavailable, 'an unavailable receipt journal stops before wallet import');
     let finish;
@@ -230,7 +279,7 @@ export async function runPaymentReceiptQA(report = () => {}, observe = async () 
     finish('received');
     await waitFor(() => host.textContent.includes('Received 25 test sats'));
     check(
-      refreshCalls === 6,
+      refreshCalls === 7,
       'receipt outcomes refresh the owning inbox after each checked operation'
     );
     return { passed: checks.length, checks, acceptCalls, refreshCalls };
