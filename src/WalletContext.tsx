@@ -2442,6 +2442,8 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
           }
           void managers.settingsManager.set(nextSettings as any).then(() => {
             setSettings(nextSettings as any)
+          }).catch(() => {
+            // An unfunded wallet can still open when saving its currency preference fails.
           })
         }
       } catch {
@@ -2549,9 +2551,10 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
 
   useEffect(() => {
     let current = true
-    const wallet = managers.walletManager
+    const manager = managers.walletManager
+    const wallet = managers.permissionsManager
     const scope = storageScopeRef.current
-    if (!wallet?.authenticated || !scope) {
+    if (!manager?.authenticated || !wallet || !scope) {
       setActiveProfile(null)
       return undefined
     }
@@ -2565,7 +2568,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
       }
     })
     return () => { current = false }
-  }, [managers.walletManager, managers.walletManager?.authenticated, managers.wallet, adminOriginator])
+  }, [managers.walletManager, managers.walletManager?.authenticated, managers.permissionsManager, managers.wallet, adminOriginator])
 
   // Track recent origins to prevent duplicate updates in a short time period
   const recentOriginsRef = useRef<Map<string, number>>(new Map());

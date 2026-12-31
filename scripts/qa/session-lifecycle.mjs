@@ -1,0 +1,71 @@
+// Mount the real provider, SimpleWalletManager, Wallet and permission manager.
+// Uses a fresh empty local IndexedDB wallet, without network calls or money.
+import { createElement as h, useContext, useEffect } from 'react';
+import { createRoot } from 'react-dom/client';
+import { PrivateKey, WALLET_SESSION_PROTOCOL } from '@bsv/sdk';
+import { SimpleWalletManager, WalletPermissionsManager } from '@bsv/wallet-toolbox-client';
+import { WalletContext, WalletContextProvider } from '../../src/WalletContext.tsx';
+import { UserContextProvider } from '../../src/UserContext.tsx';
+import { WalletStorageIdb } from '../../src/walletStorageIdb.ts';
+import { localWalletDatabaseName } from '../../src/walletStorageLocal.ts';
+import { WALLET_STORAGE_CONFIG_KEY } from '../../src/walletStorageConfig.ts';
+
+export async function runSessionLifecycleQA() {
+  const checks=[];
+  const check=(value,message)=>{if(!value)throw Error(message);checks.push(message);};
+  const host=document.body.appendChild(document.createElement('main'));const root=createRoot(host);
+  const key=PrivateKey.fromHex('03');const identity=key.toPublicKey().toString();const storageIdentity='b'.repeat(64);
+  const dbName=localWalletDatabaseName('ttn',identity,storageIdentity);
+  const provider=new WalletStorageIdb({chain:'ttn',commissionSatoshis:0,feeModel:{model:'sat/kb',value:1}});provider.dbName=dbName;
+  let current,bridge,bridgeBindings=0,disposed=0;
+  let mountedStorage;
+  const sessionCapture=[];
+  function Probe(){const value=useContext(WalletContext);current=value;useEffect(()=>{value.setRecoveryKeySaver(()=>async()=>true);},[]);return h('p',null,value.managers?.walletManager?.authenticated?'Authenticated':'Starting');}
+  const ready=async(wallet,inspector)=>{bridge={wallet,inspector};bridgeBindings++;sessionCapture.push(inspector.walletSessions);return()=>{disposed++;};};
+  async function wait(test,message){const until=performance.now()+10000;while(performance.now()<until){const result=test();if(result)return result;await new Promise(requestAnimationFrame);}throw Error(message);}
+  try{
+    localStorage.setItem('peacock:wallet-environment:v1','teratestnet');
+    const config={revision:0,backupMode:'profile',automaticBackups:false,primary:{kind:'local'},backups:[],localStorageIdentityKey:storageIdentity,lastSuccessfulSyncAt:{},updatedAt:new Date().toISOString()};
+    localStorage.setItem(`${WALLET_STORAGE_CONFIG_KEY}.${identity}`,JSON.stringify({version:1,networks:{ttn:config}}));
+    localStorage.setItem('peacock.device-backup-preferences.v1.ttn',JSON.stringify({backups:[],automatic:false}));
+    localStorage.setItem(`peacock.wallet-storage-db.v1.ttn.${identity}`,JSON.stringify({name:dbName,storageIdentityKey:storageIdentity}));
+    // Provision an isolated empty database so normal local-primary startup can inspect it.
+    await provider.migrate('Synthetic session lifecycle',storageIdentity);
+    await provider.findOrInsertUser(identity);
+    await provider.destroy();
+    root.render(h(UserContextProvider,null,h(WalletContextProvider,{onWalletReady:ready},h(Probe))));
+    const manager=await wait(()=>current?.managers.walletManager,'Real SimpleWalletManager must mount');
+    check(manager instanceof SimpleWalletManager,'Provider installs the real published SimpleWalletManager');
+    await manager.providePrimaryKey(key.toArray('be',32));
+    const {PrivilegedKeyManager}=await import('@bsv/wallet-toolbox-client');
+    await manager.providePrivilegedKeyManager(new PrivilegedKeyManager(async()=>{throw Error('No privileged operation in read-only QA');}));
+    await wait(()=>current.managers.permissionsManager&&current.activeProfile?.identityKey===identity&&bridge?.inspector.walletSessions,'Authenticated provider must publish its concrete PM and session registry');
+    const initial=current.managers.permissionsManager;
+    mountedStorage=current.managers.storageManager.getActive();
+    check(initial instanceof WalletPermissionsManager,'Provider builds the actual published permission manager');
+    check(manager.underlying===initial,'SDK retains exactly the same permission manager published by React');
+    let adminRejected=false;try{await manager.getPublicKey({identityKey:true},current.adminOriginator);}catch(error){adminRejected=error.message.includes('External applications');}
+    check(adminRejected,'SDK keeps its external admin-origin restriction while the provider uses its concrete internal PM');
+    const pub=await initial.getPublicKey({identityKey:true},current.adminOriginator);
+    check(pub.publicKey===identity,'SDK identity call succeeds through the installed guarded PM after React effects settle');
+    await new Promise(resolve=>setTimeout(resolve,100));
+    check(current.managers.permissionsManager===initial&&manager.underlying===initial,'No publication effect replaces the SimpleWalletManager permission layer');
+    check((await manager.getNetwork({})).network==='testnet','SDK network call remains usable after the provider rerender');
+    const registry=bridge.inspector.walletSessions;
+    const session=registry.create({protocol:WALLET_SESSION_PROTOCOL,identityKey:identity,network:'testnet'},'lifecycle.example','https://lifecycle.example');
+    const bound=registry.resolve(session.sessionToken,'lifecycle.example','https://lifecycle.example');
+    check((await bound.getNetwork({},'lifecycle.example')).network==='testnet','Bound session and ordinary SDK calls share the current concrete wallet');
+    // Settings and backup UI updates must not replace the same-profile PM.
+    current.updateManagers({...current.managers});
+    await new Promise(resolve=>setTimeout(resolve,100));
+    check(current.managers.permissionsManager===initial&&manager.underlying===initial,'Same-profile manager-state rerenders preserve the SDK permission layer');
+    check((await current.managers.permissionsManager.getPublicKey({identityKey:true},current.adminOriginator)).publicKey===identity,'Existing SDK calls continue after a same-profile rerender');
+    await current.logout();
+    let rejected=false;try{await bound.getNetwork({},'lifecycle.example');}catch(error){rejected=error.code==='WALLET_SESSION_CHANGED';}
+    check(rejected,'Logout invalidates the former bound session without weakening its raw guard');
+    let legacyRejected=false;try{await manager.getNetwork({});}catch(error){legacyRejected=error.code==='WALLET_SESSION_CHANGED';}
+    check(legacyRejected,'The former SDK manager cannot enter a logged-out wallet');
+    return{passed:checks.length,checks,bridgeBindings,disposed,registryInstances:new Set(sessionCapture).size};
+  }catch(error){throw Error(error.message+'; checks='+checks.join(' | ')+'; state='+JSON.stringify({authenticated:current?.managers.walletManager?.authenticated,pm:!!current?.managers.permissionsManager,profile:current?.activeProfile,error:current?.walletStartupError,bridge:!!bridge,registry:!!bridge?.inspector?.walletSessions}));}
+  finally{root.unmount();host.remove();await mountedStorage?.destroy?.().catch(()=>{});await provider.destroy().catch(()=>{});await new Promise((resolve,reject)=>{const request=indexedDB.deleteDatabase(dbName);request.onsuccess=resolve;request.onerror=()=>reject(request.error);request.onblocked=()=>reject(Error('Synthetic lifecycle database still open'));});}
+}
