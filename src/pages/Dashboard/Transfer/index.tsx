@@ -597,9 +597,11 @@ type PaymentListProps = {
   walletRecordReady: boolean
   walletRecordScope?: object
   receiptStore?: Storage
+  needsDetails?: number
+  moreAvailable?: boolean
 }
 
-export function PaymentList({ payments, credited, unchecked, onRefresh, onAccept, onCheckReceipt, peerPay, loading, identityClient, chain, unavailable, onSendBack, receiptOwner, walletRecordReady, walletRecordScope, receiptStore: requestedReceiptStore }: PaymentListProps) {
+export function PaymentList({ payments, credited, unchecked, onRefresh, onAccept, onCheckReceipt, peerPay, loading, identityClient, chain, unavailable, onSendBack, receiptOwner, walletRecordReady, walletRecordScope, receiptStore: requestedReceiptStore, needsDetails = 0, moreAvailable = false }: PaymentListProps) {
   const receiptStore = useMemo(() => {
     if (requestedReceiptStore) return requestedReceiptStore
     try { return typeof localStorage === 'undefined' ? undefined : localStorage }
@@ -788,6 +790,11 @@ export function PaymentList({ payments, credited, unchecked, onRefresh, onAccept
       {(loading || refreshingReceipt) && <LinearProgress aria-label="Updating incoming payments" sx={{ mb: 1 }} />}
       {refreshingReceipt && uncertain.length > 0 && <Typography role="status" variant="body2" sx={{ mb: 1 }}>Updating new payments. You can check the saved payment now.</Typography>}
 
+      {needsDetails > 0 && <Alert severity="warning">
+        <Typography>Payment needs details</Typography>
+        <Typography>Some original payment details couldn’t be read. They have not been removed. Refresh to check again, or ask the sender to resend the original details. Don’t ask them to pay again.</Typography>
+      </Alert>}
+      {moreAvailable && <Alert severity="info">More payments are available than this view can show. Refresh checks the first group again. Contact support if an older payment is missing.</Alert>}
       {receiptError && <Alert severity="warning">{receiptError}</Alert>}
       {unavailable && <Alert severity="warning">Could not check for new payments. Try Refresh.{walletRecordReady && uncertain.length > 0 && ' You can still check the saved payment below.'}</Alert>}
       {unreadable && !unavailable && <Alert severity="warning">Some payments couldn’t be verified. Refresh to check again.</Alert>}
@@ -822,7 +829,7 @@ export function PaymentList({ payments, credited, unchecked, onRefresh, onAccept
         </Alert>
       )}
       {pending.length === 0 ? (
-        !earlier.length && !unchecked.length && !uncertain.length && !retryable && !receiptError && !unavailable && !unreadable && !received && !verifiedReceipt && !loading && <Alert severity="info" sx={{ mt: 1, borderRadius: 2 }}>No incoming payments yet.</Alert>
+        !earlier.length && !unchecked.length && !uncertain.length && !retryable && !receiptError && !unavailable && !unreadable && !needsDetails && !moreAvailable && !received && !verifiedReceipt && !loading && <Alert severity="info" sx={{ mt: 1, borderRadius: 2 }}>No incoming payments yet.</Alert>
       ) : (
         <Stack spacing={1.5} mt={1}>
           {pending.map(({ payment: p, output }) => {
@@ -1030,6 +1037,8 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
   }, [walletClientForPeerPay, adminOriginator, environment.chain, profile, managers?.storageManager])
 
   const [payments, setPayments] = useState<IncomingPayment[]>([])
+  const [needsDetails, setNeedsDetails] = useState(0)
+  const [moreAvailable, setMoreAvailable] = useState(false)
   const [loading, setLoading] = useState(false)
   const [unavailable, setUnavailable] = useState(false)
   const [snack, setSnack] = useState<{ open: boolean; msg: string; severity: 'success' | 'info' | 'warning' | 'error' }>({
@@ -1086,10 +1095,12 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
     setLoading(true)
     setSnack(s => ({ ...s, open: false }))
     try {
-      const list = await peerPay.listIncomingPayments(environment.messageBoxHost)
+      const page = await peerPay.listForReview()
       if (generation === refreshGeneration.current) {
         setUnavailable(false)
-        setPayments(mergeNotices(list, arrivals))
+        setPayments(mergeNotices(page.payments, arrivals))
+        setNeedsDetails(page.needsDetails)
+        setMoreAvailable(page.moreAvailable)
       }
     } catch {
       if (generation === refreshGeneration.current) {
@@ -1107,6 +1118,8 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
   useLayoutEffect(() => {
     currentClient.current = peerPay
     setPayments([])
+    setNeedsDetails(0)
+    setMoreAvailable(false)
     setUnavailable(!peerPay)
     setLoading(false)
     return () => {
@@ -1259,6 +1272,8 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
               walletClientForPeerPay.chain === environment.chain &&
               walletClientForPeerPay.storage === identityScope.storage}
             payments={inReceive ? reviewed?.pending ?? [] : []}
+            needsDetails={needsDetails}
+            moreAvailable={moreAvailable}
             credited={reviewed?.credited ?? []}
             unchecked={reviewed?.uncertain ?? []}
             onRefresh={fetchPayments}

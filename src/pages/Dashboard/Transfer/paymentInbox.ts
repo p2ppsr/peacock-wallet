@@ -65,6 +65,23 @@ export class PaymentInbox extends PeerPayClient {
     this.relay = messageBoxHost
   }
 
+  // Strict decoding can leave an unreadable notice at the relay. Retain that
+  // visible outcome without importing, acknowledging, or reconstructing it.
+  async listForReview() {
+    const payments: IncomingPayment[] = []
+    let offset = 0
+    let needsDetails = 0
+    for (let pageNumber = 0; pageNumber < 10; pageNumber++) {
+      const page = await this.listIncomingPaymentsPage({ host: this.relay, offset, limit: 100 })
+      payments.push(...page.payments)
+      needsDetails += page.skipped
+      if (!page.hasMore) return { payments, needsDetails, moreAvailable: false }
+      if (!Number.isSafeInteger(page.nextOffset) || page.nextOffset <= offset) throw new Error('Could not read the next payment page.')
+      offset = page.nextOffset
+    }
+    return { payments, needsDetails, moreAvailable: true }
+  }
+
   override async listMessages(args: Parameters<PeerPayClient['listMessages']>[0]) {
     const rows = await super.listMessages(args)
     if (args.messageBox === STANDARD_PAYMENT_MESSAGEBOX) rows.forEach(normalizeLegacyNotice)
@@ -156,9 +173,9 @@ export class PaymentInbox extends PeerPayClient {
     await this.receiptWrite.verify?.()
     return super.acknowledgeMessage({ ...args, host: this.relay })
   }
-  protected override async acknowledgeInboxMessage(id: string, host: string) {
+  protected override async acknowledgeInboxMessage(id: string, host: string, ackRevision?: string) {
     await this.receiptWrite.verify?.()
-    return await super.acknowledgeInboxMessage(id, host)
+    return await super.acknowledgeInboxMessage(id, host, ackRevision)
   }
 
 }

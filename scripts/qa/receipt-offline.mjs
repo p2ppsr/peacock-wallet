@@ -35,12 +35,13 @@ export async function runOfflineReceiptQA(observe = async () => {}, permissionsF
   let root = createRoot(host);
   let reads = 0, writes = 0;
   const original = {};
-  const overrides = ['initializeConnection', 'listenForLivePayments', 'disconnectWebSocket', 'listIncomingPayments', 'acceptPayment', 'acceptReviewedPayment'];
+  const overrides = ['initializeConnection', 'listenForLivePayments', 'disconnectWebSocket', 'listForReview', 'acceptPayment', 'acceptReviewedPayment'];
   for (const name of overrides) original[name] = PaymentInbox.prototype[name];
   for (const name of overrides.slice(0, 3)) PaymentInbox.prototype[name] = async () => {};
   for (const name of overrides.slice(4)) PaymentInbox.prototype[name] = async () => { writes++; throw Error('Unexpected import'); };
   let relay = 'rejected';
-  PaymentInbox.prototype.listIncomingPayments = async () => {
+  PaymentInbox.prototype.listForReview = async () => {
+    if (relay === 'needs-details') return {payments: [], needsDetails: 1, moreAvailable: false};
     if (relay === 'stalled') return new Promise(() => {});
     throw Error('Disposable relay unavailable');
   };
@@ -84,6 +85,17 @@ export async function runOfflineReceiptQA(observe = async () => {}, permissionsF
       root.unmount();
       root = createRoot(host);
     }
+
+    relay = 'needs-details';
+    renderRoute();
+    await wait(() => host.textContent.includes('Payment needs details'), 'Unreadable original has a visible recovery state');
+    check(!host.textContent.includes('No incoming payments yet.'), 'Unreadable original never becomes an empty-inbox claim');
+    check(host.textContent.includes('Don’t ask them to pay again.') && !host.querySelector('[aria-label^="Accept "]'), 'Unreadable original offers reread advice without a payment import');
+    [...host.querySelectorAll('button')].find(item => item.textContent === 'Refresh').click();
+    await pause();
+    check(host.textContent.includes('Payment needs details') && writes === 0, 'Refresh rereads incomplete originals without another import or payment');
+    await observe(host, 'needs-details');
+    root.unmount(); root = createRoot(host);
 
     seed();
     let finish;

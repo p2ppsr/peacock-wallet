@@ -8,7 +8,7 @@ test('ordinary validation runs mounted lifecycle and recovery against installed 
   const packageJson = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
   assert.equal(packageJson.scripts['test:wallet-browser'], 'node scripts/qa/run-wallet-browser.mjs');
   assert.match(packageJson.devDependencies.playwright, /^\d+\.\d+\.\d+$/);
-  for (const journey of ['session-lifecycle.mjs', 'receipt-session.mjs', 'receipt-refresh.mjs', 'refresh-before-read', 'activity-status.mjs']) assert.ok(source.includes(journey));
+  for (const journey of ['session-lifecycle.mjs', 'receipt-session.mjs', 'receipt-refresh.mjs', 'refresh-before-read', 'activity-status.mjs', 'narrow-receipts']) assert.ok(source.includes(journey));
   assert.ok(workflow.includes('npm run test:wallet-browser'));
   assert.ok(workflow.includes('playwright install --with-deps chromium webkit'));
   assert.ok(workflow.includes('WALLET_QA_BROWSERS: chromium,webkit'));

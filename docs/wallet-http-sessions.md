@@ -50,6 +50,12 @@ refresh, and recorded activity states with expandable recovery advice. The probe
 use controlled services and empty test wallets. External
 requests are blocked; these checks do not qualify funded or signed native builds.
 
+Incoming payment review uses bounded public inbox pages. Unreadable entries stay
+at their original relay and appear as “Payment needs details”; refreshing only
+reads them again. A missing transaction dependency never authorizes an import or
+another payment. A relay-provided acknowledgement revision is forwarded unchanged,
+so a newer notice reusing the original ID cannot be deleted by an older receipt.
+
 CI runs Chromium and WebKit after `npm ci`, without an SDK source alias. A missing
 session export or lifecycle failure fails the ordinary validation job. Locally,
 `WALLET_QA_BROWSERS=chromium,webkit` selects both engines and `WALLET_QA_OUTPUT`

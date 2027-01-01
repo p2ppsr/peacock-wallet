@@ -33,3 +33,15 @@ it('disables recovery when the authenticated wallet record is not ready', () => 
     onCheckReceipt={async () => true} peerPay={null} identityClient={null} chain="ttn" onSendBack={() => {}} />)
   expect(html.match(/<button[^>]*>Check wallet record<\/button>/)?.[0]).toContain('disabled')
 })
+
+it('shows incomplete originals without an empty-inbox claim or an import action', () => {
+  const html = renderToStaticMarkup(<PaymentList needsDetails={1} moreAvailable receiptStore={store()} receiptOwner={owner} walletRecordReady
+    payments={[]} credited={[]} unchecked={[]} onRefresh={async () => {}} onAccept={async () => 'received'}
+    onCheckReceipt={async () => true} peerPay={null} identityClient={null} chain="ttn" onSendBack={() => {}}
+    loading={false} unavailable={false} />)
+  expect(html).toContain('Payment needs details')
+  expect(html).toContain('Don’t ask them to pay again.')
+  expect(html).toContain('More payments are available than this view can show.')
+  expect(html).not.toContain('No incoming payments yet.')
+  expect(html).not.toMatch(/aria-label="Accept/)
+})

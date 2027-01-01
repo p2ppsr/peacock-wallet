@@ -4,9 +4,9 @@ import { Wallet, WalletPermissionsManager } from '@bsv/wallet-toolbox-client';
 import { guardWalletSessionEffects } from '../../src/walletSession.ts';
 import { runOfflineReceiptQA } from './receipt-offline.mjs';
 
-export async function runSessionReceiptQA() {
+export async function runSessionReceiptQA(observe = async () => {}) {
   let layers = 0;
-  const offline = await runOfflineReceiptQA(async () => {}, wallet => {
+  const offline = await runOfflineReceiptQA(observe, wallet => {
     let active = true;
     const guarded = guardWalletSessionEffects(wallet, () => { if (!active) throw new WalletSessionError(); });
     const permissions = new WalletPermissionsManager(guarded, 'combined.example', {seekGroupedPermission: false});

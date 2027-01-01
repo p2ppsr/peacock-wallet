@@ -24,6 +24,7 @@ server = await createServer({
 const allModules = [
   ['lifecycle', '/scripts/qa/session-lifecycle.mjs', 'runSessionLifecycleQA'],
   ['guarded-receipts', '/scripts/qa/receipt-session.mjs', 'runSessionReceiptQA'],
+  ['narrow-receipts', '/scripts/qa/receipt-session.mjs', 'runSessionReceiptQA'],
   ['pending-refresh', '/scripts/qa/receipt-refresh.mjs', 'runPendingRefreshReceiptQA'],
   ['refresh-before-read', '/scripts/qa/receipt-refresh.mjs', 'runPendingRefreshReceiptQA'],
   ['activity-states', '/scripts/qa/activity-status.mjs', 'runActivityStatusQA']
@@ -42,7 +43,7 @@ const tauri = () => {
     try {
       for (const [journey, module, exported] of allModules) {
         // Each probe owns an independent persistent page context and empty database.
-        const context = await browser.newContext({viewport: {width: 1100, height: 900}});
+        const context = await browser.newContext({viewport: {width: journey === 'narrow-receipts' ? 390 : 1100, height: 900}});
         try {
           await context.addInitScript(tauri);
           const page = await context.newPage();
@@ -54,10 +55,16 @@ const tauri = () => {
             if (new URL(url).pathname === '/wallet-qa') return route.fulfill({contentType: 'text/html', body: html});
             return route.continue();
           });
+          if (output && ['guarded-receipts', 'narrow-receipts'].includes(journey)) {
+            await page.exposeFunction('observeReceiptState', async state => {
+              if (state === 'needs-details') await page.screenshot({path: path.join(output, `${name}-${journey}-needs-details.png`), fullPage: true});
+            });
+          }
           await page.goto(origin + '/wallet-qa');
           const result = await page.evaluate(async ({module, exported, journey}) => {
             const probe = (await import(module))[exported];
-            return journey === 'refresh-before-read' ? probe(async () => {}, true) : probe();
+            return journey === 'refresh-before-read' ? probe(async () => {}, true) :
+              ['guarded-receipts', 'narrow-receipts'].includes(journey) ? probe(async (_host, state) => globalThis.observeReceiptState?.(state)) : probe();
           }, {module, exported, journey});
           if (errors.length) throw Error(`${name} ${journey}: ${errors.join('; ')}`);
           results.push({browser: name, journey, result, pageErrors: errors, blockedOrigins: [...new Set(blocked)]});

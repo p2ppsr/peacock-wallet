@@ -22,12 +22,13 @@ function original(amount: number) {
 
 const one = original(25)
 const two = original(26)
-function notice(tx: Transaction, bytes: number[] | string = tx.toAtomicBEEF()): PeerMessage {
+type InboxNotice = PeerMessage & { ackRevision?: string }
+function notice(tx: Transaction, bytes: number[] | string = tx.toAtomicBEEF()): InboxNotice {
   return { sender, messageId: 'reused', created_at: '', updated_at: '',
     body: { amount: tx.outputs[1].satoshis, outputIndex: 1, transaction: bytes, customInstructions: instructions } }
 }
 
-function fixture(first: PeerMessage) {
+function fixture(first: InboxNotice) {
   const inbox = [first]
   const credits = new Map<string, TableOutput>()
   const events: string[] = []
@@ -44,6 +45,12 @@ function fixture(first: PeerMessage) {
   const storage = { getAuth:vi.fn().mockResolvedValue({userId:4}), findOutputs: vi.fn(async ({partial}) => [credits.get(partial.txid)].filter(Boolean)) }
   vi.spyOn(MessageBoxClient.prototype, 'listMessages').mockImplementation(async () => structuredClone(inbox))
   const lite = vi.spyOn(MessageBoxClient.prototype, 'listMessagesLite').mockImplementation(async () => structuredClone(inbox))
+  vi.spyOn(MessageBoxClient.prototype as unknown as {
+    readInboxPage: (box: string, options: { host?: string; offset?: number }) => Promise<unknown>
+  }, 'readInboxPage').mockImplementation(async (_box, options) => ({
+    host: options.host ?? host, offset: options.offset ?? 0, nextOffset: (options.offset ?? 0) + inbox.length,
+    hasMore: false, messages: structuredClone(inbox)
+  }))
   const ack = vi.spyOn(MessageBoxClient.prototype, 'acknowledgeMessage').mockImplementation(async () => {
     events.push('ack')
     inbox.length = 0
@@ -98,6 +105,88 @@ describe('Peacock payment inbox', () => {
     await expect(f.accept()).resolves.toBe('already-received')
     expect(f.events).toEqual(['credit', 'ack'])
     expect(f.inbox).toHaveLength(1)
+  })
+
+  it.each(['bytes', 'base64'])('preserves the conditional receipt through paged legacy %s acceptance', async format => {
+    const revision = 'c'.repeat(64)
+    const f = fixture({ ...notice(one, format === 'bytes' ? one.toBEEF() : Utils.toBase64(one.toBEEF())), ackRevision: revision })
+    const client = f.create()
+    const conditionalAck = vi.spyOn(MessageBoxClient.prototype as unknown as {
+      acknowledgeInboxMessage: (id: string, relay: string, ackRevision?: string) => Promise<string>
+    }, 'acknowledgeInboxMessage').mockImplementation(async (id, relay, expected) => {
+      expect([id, relay, expected]).toEqual(['reused', host, revision])
+      if (f.inbox[0]?.ackRevision !== expected) throw Error('Original notice changed')
+      f.events.push('conditional-ack')
+      f.inbox.length = 0
+      return 'success'
+    })
+    const listed = await client.listForReview()
+    expect(listed.needsDetails).toBe(0)
+    await expect(f.accept(client, listed.payments[0])).resolves.toBe('received')
+    expect(f.events).toEqual(['credit', 'conditional-ack'])
+    expect(conditionalAck).toHaveBeenCalledExactlyOnceWith('reused', host, revision)
+    expect(f.ack).not.toHaveBeenCalled()
+    expect(f.inbox).toHaveLength(0)
+  })
+
+  it.each([409, 404])('never falls back to ID-only acknowledgement after conditional HTTP %s', async status => {
+    const revision = 'c'.repeat(64)
+    const f = fixture({ ...notice(one), ackRevision: revision })
+    const client = f.create()
+    const send = vi.spyOn(client as unknown as {
+      authenticatedFetch: (url: string, init: { body: string; allowPayments: boolean; requireMutualAuth: boolean }) => Promise<Response>
+    }, 'authenticatedFetch').mockResolvedValue(new Response('{}', { status }))
+    const [payment] = (await client.listForReview()).payments
+    await expect(f.accept(client, payment)).resolves.toBe('received')
+    expect(send).toHaveBeenCalledOnce()
+    const [url, init] = send.mock.calls[0]
+    expect(url).toBe(`${host}/acknowledgeMessage`)
+    expect(JSON.parse(init.body)).toEqual({ expectedMessage: { messageId: 'reused', ackRevision: revision } })
+    expect(init).toMatchObject({ allowPayments: false, requireMutualAuth: true })
+    expect(f.inbox).toHaveLength(1)
+    expect(f.internalizeAction).toHaveBeenCalledOnce()
+    expect(f.ack).not.toHaveBeenCalled()
+  })
+
+  it('keeps legacy paged relays without a revision on their existing acknowledgement route', async () => {
+    const f = fixture(notice(one))
+    const client = f.create()
+    const send = vi.spyOn(client as unknown as {
+      authenticatedFetch: (url: string, init: { body: string }) => Promise<Response>
+    }, 'authenticatedFetch').mockResolvedValue(new Response(JSON.stringify({ status: 'success' }), { status: 200 }))
+    const [payment] = (await client.listForReview()).payments
+    await expect(f.accept(client, payment)).resolves.toBe('received')
+    expect(send).toHaveBeenCalledOnce()
+    expect(JSON.parse(send.mock.calls[0][1].body)).toEqual({ messageIds: ['reused'] })
+    expect(f.internalizeAction).toHaveBeenCalledOnce()
+  })
+
+  it('never clears a paged same-ID replacement during the original wallet write', async () => {
+    const f = fixture({ ...notice(one), ackRevision: 'c'.repeat(64) })
+    const client = f.create()
+    const conditionalAck = vi.spyOn(MessageBoxClient.prototype as unknown as {
+      acknowledgeInboxMessage: (id: string, relay: string, ackRevision?: string) => Promise<string>
+    }, 'acknowledgeInboxMessage').mockImplementation(async (_id, _relay, expected) => {
+      if (f.inbox[0]?.ackRevision !== expected) throw Error('Original notice changed')
+      f.events.push('conditional-ack')
+      f.inbox.length = 0
+      return 'success'
+    })
+    const [payment] = (await client.listForReview()).payments
+    f.internalizeAction.mockImplementationOnce(async ({ tx, outputs }) => {
+      const transaction = Transaction.fromAtomicBEEF(tx)
+      const txid = transaction.id('hex')
+      f.credits.set(txid, { userId: 4, txid, vout: outputs[0].outputIndex, satoshis: 25, ...outputs[0].paymentRemittance } as TableOutput)
+      f.events.push('credit')
+      f.inbox[0] = { ...notice(two), ackRevision: 'd'.repeat(64) }
+      return { accepted: true }
+    })
+    await expect(f.accept(client, payment)).resolves.toBe('received')
+    expect(f.internalizeAction).toHaveBeenCalledOnce()
+    expect(conditionalAck).toHaveBeenCalledExactlyOnceWith('reused', host, 'c'.repeat(64))
+    expect(f.inbox).toEqual([{ ...notice(two), ackRevision: 'd'.repeat(64) }])
+    expect(f.events).toEqual(['credit'])
+    expect(f.ack).not.toHaveBeenCalled()
   })
 
   it('does not acknowledge a replacement arriving during the original wallet write', async () => {
@@ -158,9 +247,10 @@ describe('Peacock payment inbox', () => {
     expect(() => incomplete.toAtomicBEEF(false)).toThrow()
     const f = fixture(notice(one, format === 'bytes' ? bytes : Utils.toBase64(bytes)))
     const client = f.create()
-    const [pending] = await client.listIncomingPayments(host)
-    expect(pending.token.transaction).toEqual(bytes)
-    await expect(f.accept(client, pending)).rejects.toThrow()
+    // Missing parents cannot produce an actionable payment, but page metadata
+    // keeps the original visible without importing or acknowledging it.
+    expect(await client.listIncomingPayments(host)).toEqual([])
+    expect(await client.listForReview()).toEqual({ payments: [], needsDetails: 1, moreAvailable: false })
     expect(f.internalizeAction).not.toHaveBeenCalled()
     expect(f.ack).not.toHaveBeenCalled()
     expect(f.inbox).toHaveLength(1)
@@ -168,6 +258,22 @@ describe('Peacock payment inbox', () => {
     await expect(f.accept()).resolves.toBe('received')
     expect(f.events).toEqual(['credit', 'ack'])
     expect([...f.credits.keys()]).toEqual([one.id('hex')])
+  })
+
+  it('bounds raw inbox paging without hiding skipped originals behind an empty result', async () => {
+    const f = fixture(notice(one))
+    const client = f.create()
+    const page = vi.spyOn(client, 'listIncomingPaymentsPage').mockImplementation(async options => ({
+      host, offset: options.offset, nextOffset: options.offset + 100, hasMore: true, skipped: 100, payments: []
+    }))
+    expect(await client.listForReview()).toEqual({ payments: [], needsDetails: 1000, moreAvailable: true })
+    expect(page).toHaveBeenCalledTimes(10)
+    expect(page.mock.calls.map(([options]) => options.offset)).toEqual([0,100,200,300,400,500,600,700,800,900])
+    expect(f.internalizeAction).not.toHaveBeenCalled()
+    expect(f.ack).not.toHaveBeenCalled()
+    page.mockResolvedValueOnce({ host, offset: 0, nextOffset: 0, hasMore: true, skipped: 1, payments: [] })
+    await expect(client.listForReview()).rejects.toThrow('next payment page')
+    expect(f.inbox).toHaveLength(1)
   })
 
   it('keeps one wallet credit if the same outpoint arrives with a newer proof and another relay ID', async () => {
