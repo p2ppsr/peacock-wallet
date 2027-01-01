@@ -1,14 +1,26 @@
-//! Request the same login-keychain import and administrator trust as macOS
-//! security add-trusted-cert -d -r trustRoot, inside the wallet's lifetime.
+//! Explicitly connect browser apps using this user's localhost SSL trust.
 use super::request_platform_trust;
+use core_foundation::{
+    array::CFArray,
+    base::{CFType, TCFType},
+    dictionary::CFDictionary,
+    number::CFNumber,
+    string::CFString,
+};
 use security_framework::{
-    base::Result as SecurityResult,
+    base::{Error, Result as SecurityResult},
     certificate::SecCertificate,
     os::macos::keychain::SecKeychain,
-    trust_settings::{Domain, TrustSettings, TrustSettingsForCertificate},
+    policy::SecPolicy,
+    secure_transport::SslProtocolSide,
+    trust_settings::Domain,
 };
-use security_framework_sys::base::{
-    errSecDuplicateItem, errSecItemNotFound, errSecNoTrustSettings,
+use security_framework_sys::{
+    base::{errSecDuplicateItem, errSecItemNotFound, errSecNoTrustSettings, errSecSuccess},
+    trust_settings::{
+        kSecTrustSettingsResultTrustRoot, SecTrustSettingsCopyTrustSettings,
+        SecTrustSettingsSetTrustSettings,
+    },
 };
 use std::{env, path::PathBuf};
 
@@ -133,7 +145,7 @@ fn offer(app: &AppHandle) {
     let _ = window.unminimize();
     let _ = window.show();
     let app = app.clone();
-    app.dialog().message("Some browser apps use HTTPS to reach this wallet on your Mac. Continue to let macOS ask an administrator to trust the wallet’s local certificate.")
+    app.dialog().message("Some browser apps use HTTPS to reach this wallet on your Mac. Continue to let macOS trust this wallet’s local connection for your user account. Existing certificate restrictions will be kept.")
         .parent(&window)
         .title("Connect browser apps securely")
         .buttons(MessageDialogButtons::OkCancelCustom("Continue".into(), "Not now".into()))
@@ -177,7 +189,7 @@ pub(crate) fn defer_quit(app: &AppHandle) -> bool {
 
 fn finished(app: &AppHandle, result: Result<&'static str, String>) {
     let message = result.unwrap_or_else(|err| {
-        eprintln!("macOS did not enable system trust for local HTTPS: {err}");
+        eprintln!("macOS did not enable user trust for local HTTPS: {err}");
         "Secure browser access was not enabled. You can keep using the wallet and try again from its menu."
     });
     let main_app = app.clone();
@@ -205,38 +217,101 @@ fn finished(app: &AppHandle, result: Result<&'static str, String>) {
 
 fn install(served_certificate: &[u8]) -> Result<&'static str, String> {
     let cert = SecCertificate::from_der(served_certificate).map_err(|e| e.to_string())?;
-    // Keep an existing trust, use restriction or explicit denial on the exact leaf.
-    for domain in [Domain::User, Domain::Admin] {
-        if existing_policy(TrustSettings::new(domain).tls_trust_settings_for_certificate(&cert))
-            .map_err(|err| err.to_string())?
-        {
-            return Ok("This certificate already has a macOS trust setting. You can review it in Keychain Access.");
-        }
+    if !may_add_user_tls_trust(&cert).map_err(|err| err.to_string())? {
+        return Ok("This certificate already has a macOS trust setting. You can review it in Keychain Access.");
     }
     let home = env::var_os("HOME").ok_or("Cannot locate the login keychain")?;
     let keychain =
         SecKeychain::open(PathBuf::from(home).join("Library/Keychains/login.keychain-db"))
             .map_err(|err| err.to_string())?;
+    let mut preserved = false;
     request_after_import(cert.add_to_keychain(Some(keychain)), || {
-        eprintln!("Requesting macOS authorization for local HTTPS certificate trust.");
-        TrustSettings::new(Domain::Admin).set_trust_settings_always(&cert)?;
-        eprintln!("macOS authorized the local HTTPS certificate.");
+        // Never replace a policy which appeared while import awaited consent.
+        if !may_add_user_tls_trust(&cert)? {
+            preserved = true;
+            return Ok(());
+        }
+        let settings = localhost_tls_settings();
+        let status = unsafe {
+            SecTrustSettingsSetTrustSettings(
+                cert.as_concrete_TypeRef(),
+                Domain::User.into(),
+                settings.as_CFTypeRef(),
+            )
+        };
+        if status != errSecSuccess {
+            return Err(Error::from_code(status));
+        }
+        eprintln!("macOS enabled this user's local HTTPS certificate.");
         Ok(())
     })
     .map_err(|err| err.to_string())?;
-    Ok("Secure browser access is enabled on this Mac.")
+    if preserved {
+        return Ok("This certificate already has a macOS trust setting. You can review it in Keychain Access.");
+    }
+    Ok("Secure browser access is enabled for your user account. Reopen your browser if it still cannot connect.")
 }
 
-fn existing_policy(
-    result: SecurityResult<Option<TrustSettingsForCertificate>>,
-) -> SecurityResult<bool> {
-    match result {
-        Ok(_) => Ok(true),
-        Err(err) if err.code() == errSecItemNotFound || err.code() == errSecNoTrustSettings => {
-            Ok(false)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExistingPolicy {
+    Missing,
+    UnrestrictedRoot,
+    Constrained,
+}
+
+fn classify_policy(status: i32, entries: usize) -> SecurityResult<ExistingPolicy> {
+    match status {
+        status if status == errSecSuccess && entries == 0 => Ok(ExistingPolicy::UnrestrictedRoot),
+        status if status == errSecSuccess => Ok(ExistingPolicy::Constrained),
+        status if status == errSecItemNotFound || status == errSecNoTrustSettings => {
+            Ok(ExistingPolicy::Missing)
         }
-        Err(err) => Err(err),
+        _ => Err(Error::from_code(status)),
     }
+}
+
+fn certificate_policy(cert: &SecCertificate, domain: Domain) -> SecurityResult<ExistingPolicy> {
+    let mut settings = std::ptr::null();
+    let status = unsafe {
+        SecTrustSettingsCopyTrustSettings(cert.as_concrete_TypeRef(), domain.into(), &mut settings)
+    };
+    if status != errSecSuccess {
+        return classify_policy(status, 0);
+    }
+    if settings.is_null() {
+        return Err(Error::from_code(security_framework_sys::base::errSecParam));
+    }
+    let settings = unsafe { CFArray::<CFDictionary>::wrap_under_create_rule(settings) };
+    classify_policy(status, settings.len() as usize)
+}
+
+fn may_add_policy(user: ExistingPolicy, admin: ExistingPolicy) -> bool {
+    // Preserve every per-user setting and every nonempty Admin dictionary:
+    // denial, application, policy, hostname, key-use and other restrictions.
+    // An empty Admin array is the old wallet's unrestricted root setting. It
+    // can be invisible to Chromium when its cert is only in the login keychain.
+    user == ExistingPolicy::Missing && admin != ExistingPolicy::Constrained
+}
+
+fn may_add_user_tls_trust(cert: &SecCertificate) -> SecurityResult<bool> {
+    Ok(may_add_policy(
+        certificate_policy(cert, Domain::User)?,
+        certificate_policy(cert, Domain::Admin)?,
+    ))
+}
+
+fn localhost_tls_settings() -> CFDictionary<CFString, CFType> {
+    let policy = SecPolicy::create_ssl(SslProtocolSide::SERVER, None);
+    CFDictionary::from_CFType_pairs(&[
+        (
+            CFString::from_static_string("kSecTrustSettingsPolicy"),
+            policy.as_CFType(),
+        ),
+        (
+            CFString::from_static_string("kSecTrustSettingsResult"),
+            CFNumber::from(kSecTrustSettingsResultTrustRoot as i32).as_CFType(),
+        ),
+    ])
 }
 
 fn request_after_import(
@@ -255,7 +330,6 @@ fn request_after_import(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use security_framework::base::Error;
     use std::cell::Cell;
 
     #[test]
@@ -299,25 +373,56 @@ mod tests {
 
     #[test]
     fn preserves_existing_trust_restrictions_and_explicit_denials() {
-        for policy in [
-            None,
-            Some(TrustSettingsForCertificate::TrustRoot),
-            Some(TrustSettingsForCertificate::Deny),
-        ] {
-            assert!(existing_policy(Ok(policy)).unwrap());
+        use ExistingPolicy::*;
+        for user in [UnrestrictedRoot, Constrained] {
+            for admin in [Missing, UnrestrictedRoot, Constrained] {
+                assert!(!may_add_policy(user, admin));
+            }
         }
+        assert!(!may_add_policy(Missing, Constrained));
+        assert!(may_add_policy(Missing, Missing));
+        assert!(may_add_policy(Missing, UnrestrictedRoot));
+        assert_eq!(classify_policy(errSecSuccess, 0).unwrap(), UnrestrictedRoot);
+        assert_eq!(classify_policy(errSecSuccess, 1).unwrap(), Constrained);
         for missing in [errSecItemNotFound, errSecNoTrustSettings] {
-            assert!(!existing_policy(Err(Error::from_code(missing))).unwrap());
+            assert_eq!(classify_policy(missing, 0).unwrap(), Missing);
         }
         let inaccessible = Error::from_code(security_framework_sys::base::errSecAuthFailed);
         assert_eq!(
-            existing_policy(Err(inaccessible)).unwrap_err().code(),
+            classify_policy(inaccessible.code(), 0).unwrap_err().code(),
             inaccessible.code()
         );
     }
 
     #[test]
-    fn asks_for_admin_consent_once_after_a_new_import_and_propagates_a_decline() {
+    fn setup_uses_ssl_only_without_unsupported_hostname_or_application_bypass() {
+        let settings = localhost_tls_settings();
+        assert_eq!(settings.len(), 2);
+        // Chromium ignores certificates whose trust dictionary includes a
+        // PolicyString. The served leaf still verifies its localhost SAN.
+        assert!(settings
+            .find(CFString::from_static_string(
+                "kSecTrustSettingsPolicyString"
+            ))
+            .is_none());
+        let result = settings
+            .find(CFString::from_static_string("kSecTrustSettingsResult"))
+            .unwrap();
+        assert_eq!(
+            result.downcast::<CFNumber>().unwrap().to_i64(),
+            Some(kSecTrustSettingsResultTrustRoot as i64)
+        );
+        let policy = settings
+            .find(CFString::from_static_string("kSecTrustSettingsPolicy"))
+            .unwrap();
+        assert_eq!(
+            unsafe { core_foundation::base::CFGetTypeID(policy.as_CFTypeRef()) },
+            SecPolicy::type_id()
+        );
+    }
+
+    #[test]
+    fn asks_for_user_consent_once_after_a_new_import_and_propagates_a_decline() {
         let requests = Cell::new(0);
         let denied = Error::from_code(security_framework_sys::base::errSecAuthFailed);
         let result = request_after_import(Ok(()), || {

@@ -25,6 +25,8 @@ const allModules = [
   ['lifecycle', '/scripts/qa/session-lifecycle.mjs', 'runSessionLifecycleQA'],
   ['interrupted-logout', '/scripts/qa/session-lifecycle.mjs', 'runInterruptedLogoutQA'],
   ['spending-scope', '/scripts/qa/spending-scope.mjs', 'runSpendingScopeQA'],
+  ['diagnostics-consent', '/scripts/qa/diagnostics-ui.mjs', 'runDiagnosticsUIQA'],
+  ['narrow-diagnostics-consent', '/scripts/qa/diagnostics-ui.mjs', 'runDiagnosticsUIQA'],
   ['ecpm-permissions', '/scripts/qa/ecpm-permission-ui.mjs', 'runEcpmPermissionUIQA'],
   ['narrow-ecpm-permissions', '/scripts/qa/ecpm-permission-ui.mjs', 'runEcpmPermissionUIQA'],
   ['guarded-receipts', '/scripts/qa/receipt-session.mjs', 'runSessionReceiptQA'],
@@ -69,6 +71,11 @@ const tauri = () => {
               await page.screenshot({path: path.join(output, `${name}-spending-current-scope.png`), fullPage: true});
             });
           }
+          if (output && journey.endsWith('diagnostics-consent')) {
+            await page.exposeFunction('observePrivacyState', async state => {
+              await page.screenshot({path: path.join(output, `${name}-${journey}-${state}.png`), fullPage: true});
+            });
+          }
           if (output && journey.endsWith('ecpm-permissions')) {
             await page.exposeFunction('observeEcpmState', async state => {
               await page.screenshot({path: path.join(output, `${name}-${journey}-${state}.png`), fullPage: true});
@@ -77,7 +84,7 @@ const tauri = () => {
           await page.goto(origin + '/wallet-qa');
           const result = await page.evaluate(async ({module, exported, journey}) => {
             const probe = (await import(module))[exported];
-            return journey.endsWith('ecpm-permissions') ? probe({observe: async (_host,state) => globalThis.observeEcpmState?.(state)}) : journey === 'spending-scope' ? probe({observe: async () => globalThis.observeSpendingState?.()}) : journey === 'refresh-before-read' ? probe(async () => {}, true) :
+            return journey.endsWith('diagnostics-consent') ? probe({observe: async state => globalThis.observePrivacyState?.(state)}) : journey.endsWith('ecpm-permissions') ? probe({observe: async (_host,state) => globalThis.observeEcpmState?.(state)}) : journey === 'spending-scope' ? probe({observe: async () => globalThis.observeSpendingState?.()}) : journey === 'refresh-before-read' ? probe(async () => {}, true) :
               ['guarded-receipts', 'narrow-receipts'].includes(journey) ? probe(async (_host, state) => globalThis.observeReceiptState?.(state)) : probe();
           }, {module, exported, journey});
           if (errors.length) throw Error(`${name} ${journey}: ${errors.join('; ')}`);
