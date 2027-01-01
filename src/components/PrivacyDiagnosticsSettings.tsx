@@ -8,7 +8,7 @@ import {
   setDiagnosticsEnabled
 } from '../diagnostics'
 
-export const PEACOCK_PRIVACY_POLICY_URL = 'https://docs.google.com/document/d/1A4dnG_WP7JP0Dq-vDK3p1lBylg77k3wGhvZOghaB2SA/edit'
+export const PEACOCK_PRIVACY_POLICY_URL = 'https://getmetanet.com/privacy'
 
 /** Device-local, optional diagnostics consent. Manual feedback remains separate. */
 export default function PrivacyDiagnosticsSettings() {
