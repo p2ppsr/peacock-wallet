@@ -32,10 +32,12 @@
     "release:minor": "npm run chaintracks:release-gate && npm run chaintracks:checkpoint && npm version minor --no-git-tag-version && node update-version.js $(node -p \"require('./package.json').version\")",
     "release:major": "npm run chaintracks:release-gate && npm run chaintracks:checkpoint && npm version major --no-git-tag-version && node update-version.js $(node -p \"require('./package.json').version\")",
     "clean": "rm -rf node_modules dist src-tauri/target .vite .cache package-lock.json yarn.lock pnpm-lock.yaml && cd src-tauri && cargo clean || true",
-    "test:wallet-browser": "node scripts/qa/run-wallet-browser.mjs"
+    "test:wallet-browser": "node scripts/qa/run-wallet-browser.mjs",
+    "test:ecpm": "node scripts/test-ecpm.mjs"
   },
   "dependencies": {
     "@bsv/amountinator": "2.1.12",
+    "@bsv/ecpm-permission-module": "0.3.1",
     "@bsv/message-box-client": "2.11.0",
     "@bsv/sdk": "4.6.0",
     "@bsv/wallet-toolbox-client": "3.2.1",
