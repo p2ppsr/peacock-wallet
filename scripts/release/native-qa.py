@@ -139,6 +139,10 @@ def prepare(root, role):
             quiet(["/usr/bin/hdiutil", "verify", dmg])
         with phase("Mac disk image signature and approved Developer ID"):
             quiet(["/usr/bin/codesign", "--verify", "--strict", "-R", requirement, dmg])
+        with phase("Mac disk image stapled notarization ticket"):
+            quiet(["/usr/bin/xcrun", "stapler", "validate", dmg])
+        with phase("Mac disk image Gatekeeper open assessment"):
+            quiet(["/usr/sbin/spctl", "--assess", "--type", "open", "--context", "context:primary-signature", dmg])
         mount = root / "mounted"
         mount.mkdir()
         with phase("Mount Mac disk image read-only"):

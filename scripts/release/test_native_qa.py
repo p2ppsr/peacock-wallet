@@ -25,6 +25,27 @@ linux = load("linux-qa-trust")
 
 
 class NativeQA(unittest.TestCase):
+    def test_signed_but_unstapled_or_gatekeeper_rejected_dmg_stops_before_mount(self):
+        for rejected, message in (("stapler", "Mac disk image stapled notarization ticket"),
+                                  ("spctl", "Mac disk image Gatekeeper open assessment")):
+            with self.subTest(rejected=rejected), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                (root / "config/src-tauri").mkdir(parents=True)
+                (root / "config/src-tauri/tauri.conf.json").write_text(json.dumps({
+                    "identifier": native.IDENTIFIER, "productName": "Peacock Wallet", "version": "0.9.11"}))
+                (root / "candidate").mkdir()
+                calls = []
+                def command(args, **_kwargs):
+                    calls.append([str(arg) for arg in args])
+                    if any(rejected in str(arg) for arg in args[:2]):
+                        raise subprocess.CalledProcessError(65, args)
+                with patch.dict(os.environ, {"EXPECTED_APPLE_TEAM": "A1B2C3D4E5"}), \
+                        patch.object(native, "quiet", side_effect=command), \
+                        self.assertRaisesRegex(native.CheckFailure, message):
+                    native.prepare(root, "macos-arm64")
+                self.assertFalse(any("attach" in args for args in calls))
+                self.assertFalse((root / "operator.age").exists())
+
     def test_local_or_cross_architecture_host_rejected(self):
         with patch.dict(os.environ, {}, clear=True), self.assertRaises(ValueError):
             native.host("linux-x86_64")

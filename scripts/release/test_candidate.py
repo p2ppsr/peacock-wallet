@@ -150,6 +150,18 @@ class ReleaseTests(unittest.TestCase):
             self.assertIn("needs.prepare-release.outputs.stage == 'true'", scoped)
             self.assertNotIn("always()", scoped.split("    steps:", 1)[0])
 
+    def test_mac_download_is_notarized_and_assessed_before_packaging_either_alias(self):
+        stage = Path(".github/workflows/release.yml").read_text()
+        ordered = ['xcrun notarytool submit "$dmg"', "jq -e '.status == \"Accepted\"'",
+                   'xcrun stapler staple "$dmg"', 'xcrun stapler validate "$dmg"',
+                   'spctl --assess --type open --context context:primary-signature',
+                   'name: Prepare binaries for site packaging', 'name: Preserve native Tauri download names',
+                   'name: Encrypt candidate for QA']
+        positions = [stage.index(item) for item in ordered]
+        self.assertEqual(positions, sorted(positions))
+        self.assertIn("APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}", stage)
+        self.assertIn('macos-installer-notarization.json', stage)
+
     def test_signed_source_lineage_requires_exact_unsigned_reference(self):
         root = self.root / "unsigned"
         root.mkdir()

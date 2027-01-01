@@ -47,6 +47,7 @@ import { isSupportedFiatCurrency } from '../../../utils/currency'
 import type { WalletChain } from '../../../config'
 import { showSatoshiShopFundingModal, showSatoshiShopPendingTransactionsModal } from '../../Shop/shopModal'
 import { guardAmountPaste, walletUnit, exactSats, validSats, type AmountDraft } from '../../../utils/walletAmount'
+import { unsupportedRecipient } from '../../../utils/unsupportedRecipient'
 import {
   receiveOnlyWallet,
   receivePayment,
@@ -125,6 +126,7 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, amount
   const sendingRef = useRef(false)
   const lookupGeneration = useRef(0)
   const [searchLoading, setSearchLoading] = useState(false)
+  const [searchNotice, setSearchNotice] = useState<string | null>(null)
 
   const identityKeyPattern = /^0[23][0-9a-f]{64}$/i
   const scope = useMemo(() => ({
@@ -155,10 +157,23 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, amount
   const shortKey = (value: string) => value.length > 16 ? `${value.slice(0, 8)}…${value.slice(-6)}` : value
   const formatAmount = (value: number) => exactSats(value, chain === 'ttn')
 
+  const rejectUnsupportedRecipient = useCallback((value: string) => {
+    const notice = unsupportedRecipient(value)
+    if (!notice) return false
+    lookupGeneration.current += 1
+    setSearchLoading(false)
+    setSearchValue('')
+    setOptions([])
+    setResolvedIdentity(null)
+    setDraft({ text: '', key: unit.key })
+    setSearchNotice(notice)
+    return true
+  }, [unit.key])
+
   const fetchIdentities = useCallback(async (query: string) => {
     const generation = ++lookupGeneration.current
-    if (!identityClient) return
     const trimmed = query.trim()
+    if (rejectUnsupportedRecipient(trimmed) || !identityClient) return
     if (!trimmed || trimmed.length < 2) {
       setOptions([])
       return
@@ -182,12 +197,14 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, amount
     } finally {
       if (generation === lookupGeneration.current) setSearchLoading(false)
     }
-  }, [identityClient])
+  }, [identityClient, rejectUnsupportedRecipient])
 
   const handleSearchChange = useCallback((_: unknown, value: string, reason: string) => {
     if (reason === 'reset' || reason === 'selectOption') return
     lookupGeneration.current += 1
     setSearchLoading(false)
+    if (rejectUnsupportedRecipient(value.trim())) return
+    setSearchNotice(null)
     setResolvedIdentity(previous => previous?.identityKey === value.trim() ? previous : null)
     setSearchValue(value)
     const trimmed = value.trim()
@@ -208,7 +225,7 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, amount
       return
     }
     fetchIdentities(trimmed)
-  }, [fetchIdentities, chain, rates])
+  }, [fetchIdentities, chain, rates, rejectUnsupportedRecipient])
 
   const handleSelectIdentity = useCallback((_: unknown, value: ResolvedIdentity | string | null) => {
     lookupGeneration.current += 1
@@ -219,6 +236,8 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, amount
       return
     }
     if (typeof value === 'string') {
+      if (rejectUnsupportedRecipient(value.trim())) return
+      setSearchNotice(null)
       setSearchValue(value)
       setResolvedIdentity(null)
       if (!/^peerpay:/i.test(value.trim())) fetchIdentities(value)
@@ -229,8 +248,9 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, amount
       return
     }
     setResolvedIdentity(value)
+    setSearchNotice(null)
     setSearchValue(value.identityKey)
-  }, [fetchIdentities])
+  }, [fetchIdentities, rejectUnsupportedRecipient])
 
   const handleRecipientKeyDown = useCallback((event: any) => {
     if (event.key === 'Backspace' && resolvedIdentity) {
@@ -428,7 +448,8 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, amount
               {...params}
               label="Recipient"
               placeholder={chain === 'main' ? 'Name, link or identity key' : 'Name or identity key'}
-              helperText={requested ? `To ${shortKey(requested.identityKey)} at ${new URL(requested.host).hostname}` : undefined}
+              error={!!searchNotice}
+              helperText={searchNotice || (requested ? `To ${shortKey(requested.identityKey)} at ${new URL(requested.host).hostname}` : undefined)}
               onKeyDown={handleRecipientKeyDown}
             />
           )}
