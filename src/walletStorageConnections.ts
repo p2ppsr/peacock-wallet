@@ -23,6 +23,13 @@ class WalletStorageAccess {
 
   retire (): void { this.closed = reconnectLocations }
 
+  /** Logout fences immediately and only drains. It must not run a restore or
+   * reopen an access queue retired by an unfinished primary-location change. */
+  async drainForLogout (): Promise<void> {
+    this.closed ??= 'This wallet session has ended. Reopen the wallet before continuing.'
+    await this.tail
+  }
+
   async close (operation: () => Promise<void>): Promise<void> {
     await this.run(async () => { this.closed = 'Wallet data was restored. Restart the wallet before continuing.'; await operation() })
   }
@@ -49,6 +56,10 @@ export class WalletBackupStorageManager extends WalletStorageManager {
   // and queued requests may never write through a stale location after cutover.
   async switchSession<T> (change: (retire: () => void) => Promise<T>): Promise<T> {
     return await this.access.run(() => change(() => this.access.retire()))
+  }
+
+  async drainForLogout (): Promise<void> {
+    await this.access.drainForLogout()
   }
 
   /** Drain old requests and fence every session before changing the on-disk binding. */

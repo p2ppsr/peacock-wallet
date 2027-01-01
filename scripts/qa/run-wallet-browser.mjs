@@ -23,6 +23,8 @@ server = await createServer({
 });
 const allModules = [
   ['lifecycle', '/scripts/qa/session-lifecycle.mjs', 'runSessionLifecycleQA'],
+  ['interrupted-logout', '/scripts/qa/session-lifecycle.mjs', 'runInterruptedLogoutQA'],
+  ['spending-scope', '/scripts/qa/spending-scope.mjs', 'runSpendingScopeQA'],
   ['guarded-receipts', '/scripts/qa/receipt-session.mjs', 'runSessionReceiptQA'],
   ['narrow-receipts', '/scripts/qa/receipt-session.mjs', 'runSessionReceiptQA'],
   ['pending-refresh', '/scripts/qa/receipt-refresh.mjs', 'runPendingRefreshReceiptQA'],
@@ -60,10 +62,15 @@ const tauri = () => {
               if (state === 'needs-details') await page.screenshot({path: path.join(output, `${name}-${journey}-needs-details.png`), fullPage: true});
             });
           }
+          if (output && journey === 'spending-scope') {
+            await page.exposeFunction('observeSpendingState', async () => {
+              await page.screenshot({path: path.join(output, `${name}-spending-current-scope.png`), fullPage: true});
+            });
+          }
           await page.goto(origin + '/wallet-qa');
           const result = await page.evaluate(async ({module, exported, journey}) => {
             const probe = (await import(module))[exported];
-            return journey === 'refresh-before-read' ? probe(async () => {}, true) :
+            return journey === 'spending-scope' ? probe({observe: async () => globalThis.observeSpendingState?.()}) : journey === 'refresh-before-read' ? probe(async () => {}, true) :
               ['guarded-receipts', 'narrow-receipts'].includes(journey) ? probe(async (_host, state) => globalThis.observeReceiptState?.(state)) : probe();
           }, {module, exported, journey});
           if (errors.length) throw Error(`${name} ${journey}: ${errors.join('; ')}`);

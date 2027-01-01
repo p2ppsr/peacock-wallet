@@ -258,7 +258,7 @@ it('leaves enrolled provider handoffs to the negotiated protocol', async () => {
 });
 
 it('never announces the backup as the main location when retirement was ignored', async () => {
-  const { local, connections } = await fixture();
+  const { local, remote, connections } = await fixture();
   let durable = config;
   vi.spyOn(local, 'compareAndSetActive').mockResolvedValueOnce(false);
   await expect(
@@ -266,5 +266,20 @@ it('never announces the backup as the main location when retirement was ignored'
   ).rejects.toThrow();
   expect(durable.pendingOperation?.kind).toBe('set-primary');
   expect(durable.primary).toEqual(primary);
+  await checkRecords(local, localKey);
+  const retired = connections.manager;
+  const restore = vi.fn(async () => {});
+  await expect(retired.closeForRestore(restore)).rejects.toThrow(/Reconnect/);
+  await expect(retired.drainForLogout()).resolves.toBeUndefined();
+  await expect(retired.drainForLogout()).resolves.toBeUndefined();
+  await expect(retired.runAsWriter(async () => true)).rejects.toThrow(/Reconnect/);
+  await expect(retired.closeForRestore(restore)).rejects.toThrow(/Reconnect/);
+  expect(restore).not.toHaveBeenCalled();
+  expect(durable.pendingOperation?.kind).toBe('set-primary');
+  const reopened = await reopen(local, durable);
+  const recovered = await reopened.recoverPrimary(durable, new Map([[key, remote]]), async () => true);
+  expect(recovered.pendingOperation).toBeUndefined();
+  expect(recovered.primary).toEqual(primary);
+  await checkRecords(remote, localKey);
   await checkRecords(local, localKey);
 });

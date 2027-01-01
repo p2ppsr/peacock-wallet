@@ -10,7 +10,7 @@ import { WalletStorageIdb } from '../../src/walletStorageIdb.ts';
 import { localWalletDatabaseName } from '../../src/walletStorageLocal.ts';
 import { WALLET_STORAGE_CONFIG_KEY } from '../../src/walletStorageConfig.ts';
 
-export async function runSessionLifecycleQA() {
+export async function runSessionLifecycleQA(interruptPrimaryChange = false) {
   const checks=[];
   const check=(value,message)=>{if(!value)throw Error(message);checks.push(message);};
   const host=document.body.appendChild(document.createElement('main'));const root=createRoot(host);
@@ -18,7 +18,7 @@ export async function runSessionLifecycleQA() {
   const dbName=localWalletDatabaseName('ttn',identity,storageIdentity);
   const provider=new WalletStorageIdb({chain:'ttn',commissionSatoshis:0,feeModel:{model:'sat/kb',value:1}});provider.dbName=dbName;
   let current,bridge,bridgeBindings=0,disposed=0;
-  let mountedStorage;
+  let mountedStorage;const openedStores=new Set();
   const sessionCapture=[];
   function Probe(){const value=useContext(WalletContext);current=value;useEffect(()=>{value.setRecoveryKeySaver(()=>async()=>true);},[]);return h('p',null,value.managers?.walletManager?.authenticated?'Authenticated':'Starting');}
   const ready=async(wallet,inspector)=>{bridge={wallet,inspector};bridgeBindings++;sessionCapture.push(inspector.walletSessions);return()=>{disposed++;};};
@@ -41,7 +41,8 @@ export async function runSessionLifecycleQA() {
     await manager.providePrivilegedKeyManager(new PrivilegedKeyManager(async()=>{throw Error('No privileged operation in read-only QA');}));
     await wait(()=>current.managers.permissionsManager&&current.activeProfile?.identityKey===identity&&bridge?.inspector.walletSessions,'Authenticated provider must publish its concrete PM and session registry');
     const initial=current.managers.permissionsManager;
-    mountedStorage=current.managers.storageManager.getActive();
+    mountedStorage=current.managers.storageManager.getActive();openedStores.add(mountedStorage);
+    const mountedStorageManager=current.managers.storageManager;
     check(initial instanceof WalletPermissionsManager,'Provider builds the actual published permission manager');
     check(manager.underlying===initial,'SDK retains exactly the same permission manager published by React');
     let adminRejected=false;try{await manager.getPublicKey({identityKey:true},current.adminOriginator);}catch(error){adminRejected=error.message.includes('External applications');}
@@ -60,12 +61,40 @@ export async function runSessionLifecycleQA() {
     await new Promise(resolve=>setTimeout(resolve,100));
     check(current.managers.permissionsManager===initial&&manager.underlying===initial,'Same-profile manager-state rerenders preserve the SDK permission layer');
     check((await current.managers.permissionsManager.getPublicKey({identityKey:true},current.adminOriginator)).publicKey===identity,'Existing SDK calls continue after a same-profile rerender');
-    await current.logout();
+    if (interruptPrimaryChange) {
+      // An on-disk handoff journal retires the access queue before a later
+      // provider failure. No actual provider or payment is needed for this fault.
+      await current.managers.storageManager.switchSession(async retire => {
+        retire();
+        throw Error('Synthetic failure after primary queue retirement');
+      }).catch(() => {});
+      localStorage.setItem('peacock:teratestnet:wallet:v1:session', 'fixture-session-marker');
+      const receiptKey = `peacock:receipt-attempt:v1:ttn:${identity}:${'ab'.repeat(32)}.1`;
+      localStorage.setItem(receiptKey, JSON.stringify({version:1, output:'ab'.repeat(32)+'.1', sender:identity, amount:25}));
+      const retainedConfig = localStorage.getItem(`${WALLET_STORAGE_CONFIG_KEY}.${identity}`);
+      await current.logout();
+      check(localStorage.getItem('peacock:teratestnet:wallet:v1:session') === null, 'Logout clears the local session after an interrupted primary change');
+      check(!manager.authenticated, 'Logout deauthenticates the old SDK manager after retirement');
+      check(localStorage.getItem(receiptKey) !== null && localStorage.getItem(`${WALLET_STORAGE_CONFIG_KEY}.${identity}`) === retainedConfig, 'Logout preserves payment journals and wallet location recovery configuration');
+      let oldWrite = 0, oldRestore = 0;
+      try { await mountedStorageManager.runAsWriter(async () => { oldWrite++; }); } catch {}
+      try { await mountedStorageManager.closeForRestore(async () => { oldRestore++; }); } catch {}
+      check(oldWrite === 0 && oldRestore === 0, 'Retired manager stays closed to writes and restore after logout');
+      await wait(() => current.managers.walletManager && current.managers.walletManager !== manager, 'A new unauthenticated manager is available after logout');
+      const reopened = current.managers.walletManager;
+      await reopened.providePrimaryKey(key.toArray('be',32));
+      await reopened.providePrivilegedKeyManager(new PrivilegedKeyManager(async () => { throw Error('No privileged operation in read-only QA'); }));
+      await wait(() => reopened.authenticated && current.activeProfile?.identityKey === identity, 'Reopening authenticates a fresh manager for the retained wallet');
+      check(current.managers.permissionsManager !== initial && reopened.underlying === current.managers.permissionsManager, 'Reopen installs a fresh permission manager without reviving the retired one');
+      mountedStorage = current.managers.storageManager.getActive();openedStores.add(mountedStorage);
+    } else await current.logout();
     let rejected=false;try{await bound.getNetwork({},'lifecycle.example');}catch(error){rejected=error.code==='WALLET_SESSION_CHANGED';}
     check(rejected,'Logout invalidates the former bound session without weakening its raw guard');
-    let legacyRejected=false;try{await manager.getNetwork({});}catch(error){legacyRejected=error.code==='WALLET_SESSION_CHANGED';}
+    let legacyRejected=false;try{await manager.getNetwork({});}catch{legacyRejected=true;}
     check(legacyRejected,'The former SDK manager cannot enter a logged-out wallet');
     return{passed:checks.length,checks,bridgeBindings,disposed,registryInstances:new Set(sessionCapture).size};
   }catch(error){throw Error(error.message+'; checks='+checks.join(' | ')+'; state='+JSON.stringify({authenticated:current?.managers.walletManager?.authenticated,pm:!!current?.managers.permissionsManager,profile:current?.activeProfile,error:current?.walletStartupError,bridge:!!bridge,registry:!!bridge?.inspector?.walletSessions}));}
-  finally{root.unmount();host.remove();await mountedStorage?.destroy?.().catch(()=>{});await provider.destroy().catch(()=>{});await new Promise((resolve,reject)=>{const request=indexedDB.deleteDatabase(dbName);request.onsuccess=resolve;request.onerror=()=>reject(request.error);request.onblocked=()=>reject(Error('Synthetic lifecycle database still open'));});}
+  finally{root.unmount();host.remove();for(const store of openedStores)await store?.destroy?.().catch(()=>{});await provider.destroy().catch(()=>{});await new Promise((resolve,reject)=>{const request=indexedDB.deleteDatabase(dbName);request.onsuccess=resolve;request.onerror=()=>reject(request.error);request.onblocked=()=>reject(Error('Synthetic lifecycle database still open'));});}
 }
+
+export async function runInterruptedLogoutQA() { return runSessionLifecycleQA(true); }

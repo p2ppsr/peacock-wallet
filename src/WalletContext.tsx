@@ -2537,9 +2537,11 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
     storageScopeRef.current = undefined
     storageConnectionWarmerRef.current?.clear()
     storageConnectionWarmerRef.current = undefined
-    if (managers.storageConnections) await managers.storageConnections.manager.closeForRestore(async () => {})
+    if (managers.storageConnections) await managers.storageConnections.manager.drainForLogout()
     clearWalletSessionStorage(localStorage)
-    // Reset manager state
+    managers.walletManager?.destroy()
+    walletSessionManagerRef.current = undefined
+    // Reset manager state only after old storage operations have drained.
     setManagers({});
 
     setSettings(DEFAULT_SETTINGS)
@@ -2547,7 +2549,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
 
     setSnapshotLoaded(false);
     storageProfileChangingRef.current = false
-  }, [managers.storageConnections, invalidateWalletSessions]);
+  }, [managers.storageConnections, managers.walletManager, invalidateWalletSessions]);
 
   useEffect(() => {
     let current = true

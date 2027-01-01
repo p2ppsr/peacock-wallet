@@ -478,3 +478,26 @@ it('discards a rejected registration, replaying only prior registrations without
   expect(local.writes).toBe(primary.rows.size + 1)
   expect(connections.manager.getStores().map(s => s.storageIdentityKey)).toEqual(['primary', 'backup'])
 })
+
+it('logout fences queued writes, drains active work, and never permits restore on the closed queue', async () => {
+  const { manager } = await fixture()
+  let enter!: () => void, release!: () => void
+  const entered = new Promise<void>(resolve => { enter = resolve })
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const effects: string[] = []
+  const active = manager.runAsWriter(async () => { effects.push('active'); enter(); await gate; effects.push('finished') })
+  await entered
+  const queued = manager.runAsWriter(async () => { effects.push('queued') }).catch(error => error)
+  let drained = false
+  const logout = manager.drainForLogout().then(() => { drained = true })
+  await Promise.resolve()
+  expect(drained).toBe(false)
+  release()
+  await Promise.all([active, logout])
+  expect(await queued).toBeInstanceOf(Error)
+  expect(effects).toEqual(['active', 'finished'])
+  const restore = vi.fn(async () => {})
+  await expect(manager.closeForRestore(restore)).rejects.toThrow(/session has ended/)
+  expect(restore).not.toHaveBeenCalled()
+  await expect(manager.drainForLogout()).resolves.toBeUndefined()
+})

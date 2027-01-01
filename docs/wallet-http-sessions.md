@@ -44,11 +44,19 @@ is not native or signed-build qualification.
 
 `npm run test:wallet-browser` starts a temporary loopback Vite server and runs the
 real React provider with the installed SDK, Toolbox wallet, permission manager
-and a disposable IndexedDB wallet. It also exercises independent receipt recovery
+and a disposable IndexedDB wallet. A retired primary-location queue must drain
+on logout without a restore or another write, preserve recovery journals, and
+reopen through a fresh manager. It also exercises independent receipt recovery
 through a guarded permission layer, both completion orders for a stalled inbox
 refresh, and recorded activity states with expandable recovery advice. The probes
 use controlled services and empty test wallets. External
 requests are blocked; these checks do not qualify funded or signed native builds.
+
+Spending-limit refreshes retain their original app, profile, network and permission
+manager across delays and reads. Switching context cancels the older display and
+mutation continuation; a completed revocation cannot refresh or dismiss a newer
+app view. The mounted `spending-scope` probe exercises those transitions without
+funds, and `interrupted-logout` covers a retired storage queue followed by reopen.
 
 Incoming payment review uses bounded public inbox pages. Unreadable entries stay
 at their original relay and appear as “Payment needs details”; refreshing only
