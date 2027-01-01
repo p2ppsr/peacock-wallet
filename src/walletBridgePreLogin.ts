@@ -27,6 +27,7 @@ export type PreLoginWalletResponse = {
 }
 
 const WALLET_PATHS = new Set([
+  '/walletSession',
   '/createAction',
   '/signAction',
   '/abortAction',

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   WALLET_ENVIRONMENT_STORAGE_KEY,
+  clearWalletSessionStorage,
   getWalletEnvironmentStorageItem,
   persistWalletEnvironment,
   prepareWalletEnvironmentSwitch,
@@ -133,5 +134,36 @@ describe('resolveWalletEnvironment', () => {
     expect(storage.getItem('bgo_satoshi_shop_purchase_history_v1')).toBeNull()
     expect(storage.getItem('user-wallet:diagnostics-queue:v1')).toBeNull()
     expect(session.length).toBe(0)
+  })
+})
+
+
+describe('logout session cleanup', () => {
+  it.each(['mainnet', 'teratestnet'] as const)('preserves existing durable data while clearing the active %s login', environment => {
+    const storage = memoryStorage()
+    const other = environment === 'mainnet' ? 'teratestnet' : 'mainnet'
+    const kept = [
+      'peacock.wallet-storage-config.v1.wallet',
+      'peacock.wallet-archive-activation.v1.ttn.wallet',
+      'peacock.device-backup-preferences.v1.ttn',
+      walletEnvironmentStorageKey('peerpay-outgoing:sender:original', environment),
+      walletEnvironmentStorageKey('peerpay-outgoing:sender:original', other),
+      WALLET_ENVIRONMENT_STORAGE_KEY,
+      'uw_region_currency_prompted_v1:profile',
+      'uw_first_login_done_v1:profile',
+      walletEnvironmentStorageKey('snap', other),
+      walletEnvironmentStorageKey('primaryKeyHex', other),
+    ]
+    for (const key of kept) storage.setItem(key, 'preserved')
+    const cleared = [walletEnvironmentStorageKey('snap', environment), walletEnvironmentStorageKey('primaryKeyHex', environment), 'transactions_example.com', 'app_catalog_cache_v1']
+    for (const key of cleared) storage.setItem(key, 'active-session')
+    for (const key of ['snap', 'primaryKeyHex', 'mnemonic12']) storage.setItem(key, 'legacy-mainnet')
+
+    clearWalletSessionStorage(storage, environment)
+    for (const key of kept) expect(storage.getItem(key)).toBe('preserved')
+    for (const key of cleared) expect(storage.getItem(key)).toBeNull()
+    for (const key of ['snap', 'primaryKeyHex', 'mnemonic12']) {
+      expect(storage.getItem(key)).toBe(environment === 'mainnet' ? null : 'legacy-mainnet')
+    }
   })
 })

@@ -1,5 +1,5 @@
 /* eslint-disable react/prop-types */
-import { useState, useMemo, type FC } from 'react';
+import { useId, useState, useMemo, type FC } from 'react';
 import {
   Accordion,
   AccordionSummary,
@@ -10,7 +10,6 @@ import {
   Alert,
   Paper,
   Box,
-  Tooltip,
   useTheme,
 } from '@mui/material';
 import Grid from '@mui/material/Grid';
@@ -18,35 +17,82 @@ import { alpha } from '@mui/material/styles';
 import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
 import FileCopyIcon from '@mui/icons-material/FileCopy';
 import CheckIcon from '@mui/icons-material/Check';
-import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
 import CallReceivedIcon from '@mui/icons-material/CallReceived';
 import CallMadeIcon from '@mui/icons-material/CallMade';
 import AmountDisplay from './AmountDisplay';
-import { WalletActionInput, WalletActionOutput } from '@bsv/sdk';
+import type { WalletAction, WalletActionInput, WalletActionOutput } from '@bsv/sdk';
 
 interface ActionProps {
   txid: string;
   description: string;
   amount: string | number;
-  inputs: WalletActionInput[];
-  outputs: WalletActionOutput[];
-  fees?: string | number;
+  inputs?: WalletActionInput[];
+  outputs?: WalletActionOutput[];
+  status?: WalletAction['status'];
+  isOutgoing?: boolean;
   onClick?: () => void;
   isExpanded?: boolean;
+}
+
+// A transaction can be recorded before its incoming credit exists. Both
+// spent and spendable outputs count as received, never as a live balance.
+function activitySummary({ status, txid, isOutgoing, amount, outputs }: Pick<ActionProps, 'status' | 'txid' | 'isOutgoing' | 'amount' | 'outputs'>) {
+  // The recorded lifecycle state takes precedence over a projected amount.
+  // A positive incoming amount alone cannot establish a successful receipt.
+  if (status === 'failed') return {
+    label: 'Failed',
+    detail: 'This wallet marked the original transaction as failed. Check its record and the recipient before trying another payment.'
+  }
+  if (status === 'unprocessed') return {
+    label: 'Processing',
+    detail: 'Refresh activity to check the original transaction. Don’t send again.'
+  }
+  if (status === 'nosend') return {
+    label: 'Held by wallet',
+    detail: 'Saved without sending. Check the original action before releasing it or creating another payment.'
+  }
+  if (status === 'unsigned') return { label: 'Unsigned', detail: 'This record has no signature. Check your wallet before trying again.' }
+  if (status === 'nonfinal') return {
+    label: 'Not final',
+    detail: 'The original transaction is not ready to send. Check its record before trying another payment.'
+  }
+  if (status === 'sending') return {
+    label: 'Sending', detail: 'Your wallet is submitting the original transaction. Check its outcome before paying again.'
+  }
+  const accepted = (status === 'unproven' || status === 'completed') && /^[a-f0-9]{64}$/i.test(txid)
+  if (accepted && isOutgoing) {
+    return { label: 'Submitted', detail: 'This record doesn’t show whether the recipient accepted. Check with them before paying again.' }
+  }
+  if (isOutgoing === false && Number(amount) > 0) {
+    const credits = outputs?.filter(output => output.basket === 'default') ?? []
+    if (accepted && new Set(credits.map(output => output.outputIndex)).size === credits.length &&
+      credits.every(output => Number.isSafeInteger(output.satoshis) && output.satoshis > 0 &&
+        Number.isSafeInteger(output.outputIndex) && output.outputIndex >= 0) &&
+      credits.reduce((total, output) => total + output.satoshis, 0) === Number(amount)) {
+      return { label: 'Credited', credited: true, detail: 'Your wallet received this amount. Check Available to spend for your current balance.' }
+    }
+    return { label: 'Check receipt', detail: 'Open Payments → Receive and refresh. Check the sender and amount before accepting. Don’t request another payment.' }
+  }
+  if (accepted && isOutgoing === false) return { label: 'Recorded' }
+  return {
+    label: 'Check status',
+    detail: 'Refresh activity and check with the recipient before paying again.',
+  }
 }
 
 const Action: FC<ActionProps> = ({
   txid,
   description,
   amount,
+  status,
+  isOutgoing,
   inputs,
   outputs,
-  fees,
   onClick,
   isExpanded,
 }) => {
   const [expanded, setExpanded] = useState<boolean>(isExpanded || false);
-  const [copied, setCopied] = useState<boolean>(false);
+  const [copyResult, setCopyResult] = useState<'success' | 'error'>();
   const theme = useTheme();
   const styles = useMemo(() => {
     const isDark = theme.palette.mode === 'dark';
@@ -71,12 +117,9 @@ const Action: FC<ActionProps> = ({
         display: 'flex',
         alignItems: 'center',
         gap: theme.spacing(1.5),
+        flexWrap: 'wrap',
+        overflowWrap: 'anywhere',
         mb: 1.5
-      },
-      infoIcon: {
-        fontSize: '1rem',
-        cursor: 'help',
-        color: theme.palette.text.secondary
       },
       txidContainer: {
         backgroundColor: isDark
@@ -100,16 +143,13 @@ const Action: FC<ActionProps> = ({
     } as const
   }, [theme]);
 
-  const determineAmountColor = (amount: string | number): string => {
-    const amountAsString = amount.toString()[0];
-    if (amountAsString !== '-' && !isNaN(Number(amountAsString))) {
-      return 'green';
-    } else if (amountAsString === '-') {
-      return 'red';
-    } else {
-      return 'black';
-    }
-  };
+  const detailsId = useId();
+  const { label, detail, credited } = activitySummary({ txid, amount, status, isOutgoing, outputs })
+  const showPlus = isOutgoing === undefined || Boolean(credited)
+  // A caller's description isn't evidence of delivery or failure.
+  const direction = isOutgoing ? 'Outgoing payment' : isOutgoing === false ? 'Incoming payment' : 'Payment'
+  const title = !description?.trim() || /^(?:(?:payment|transaction) )?(?:sent|received|delivered|failed|successful|completed|pending)\b/i.test(description.trim())
+    ? direction : description
 
   const handleExpand = () => {
     if (isExpanded !== undefined) {
@@ -122,50 +162,39 @@ const Action: FC<ActionProps> = ({
     }
   };
 
-  const handleCopy = () => {
-    navigator.clipboard.writeText(txid);
-    setCopied(true);
-    setTimeout(() => {
-      setCopied(false);
-    }, 2000);
-  };
-
-  const splitString = (str: string, length: number): [string, string] => {
-    if (str === undefined || str === null) {
-      str = '';
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(txid);
+      setCopyResult('success');
+    } catch {
+      setCopyResult('error');
     }
-    const firstLine = str.slice(0, length);
-    const secondLine = str.slice(length);
-    return [firstLine, secondLine];
   };
-
-  const [firstLine, secondLine] = splitString(txid, 32);
-
-  const totalInputAmount = inputs?.reduce((sum, input) => sum + Number(input.sourceSatoshis), 0) || 0;
-  const totalOutputAmount = outputs?.reduce((sum, output) => sum + Number(output.satoshis), 0) || 0;
 
   return (
     <Accordion expanded={expanded} onChange={handleExpand}>
       <AccordionSummary
+        sx={{ '& .MuiAccordionSummary-content': { minWidth: 0 }, overflowWrap: 'anywhere' }}
         style={{ boxShadow: '0 4px 8px rgba(0, 0, 0, 0.1)' }}
         expandIcon={<ExpandMoreIcon />}
-        aria-controls="transaction-details-content"
-        id="transaction-details-header"
+        aria-controls={detailsId}
+        id={`${detailsId}-header`}
       >
         <Grid container direction="column">
           <Grid>
             <Typography
               variant="h5"
-              style={{ color: 'textPrimary', wordBreak: 'break-all' }}
+              sx={{ color: 'text.primary', overflowWrap: 'anywhere' }}
             >
-              {description}
+              {title}
             </Typography>
+            <Typography variant="body2" color="text.secondary">{label}</Typography>
           </Grid>
           <Grid>
             <Grid container justifyContent="space-between">
               <Grid>
-                <Typography variant="h6" style={{ color: determineAmountColor(amount) }}>
-                  <AmountDisplay showPlus>{amount}</AmountDisplay>
+                <Typography variant="h6" sx={{ color: 'text.primary', overflowWrap: 'anywhere' }}>
+                  <AmountDisplay readOnly showPlus={showPlus}>{amount}</AmountDisplay>
                 </Typography>
               </Grid>
             </Grid>
@@ -173,37 +202,30 @@ const Action: FC<ActionProps> = ({
         </Grid>
       </AccordionSummary>
       <AccordionDetails>
-        <Box sx={{ width: '100%' }}>
+        <Box sx={{ width: '100%', overflowWrap: 'anywhere' }}>
+          <Paper elevation={0} sx={styles.detailCard}>
+            {detail && <Typography variant="body2" sx={{ mb: 1 }}>{detail}</Typography>}
+            <Typography variant="subtitle1">Recorded amount</Typography>
+            <Typography component="div" variant="h6"><AmountDisplay showPlus={showPlus}>{amount}</AmountDisplay></Typography>
+            <Typography variant="body2" color="text.secondary">Network fee unavailable from this wallet record.</Typography>
+          </Paper>
+
           {/* Transaction ID Section */}
           <Paper elevation={0} sx={styles.detailCard}>
             <Box sx={styles.sectionTitle}>
-              <Typography variant="h6">Transaction ID</Typography>
-              <Tooltip title="Unique identifier for this transaction">
-                <InfoOutlinedIcon sx={styles.infoIcon} />
-              </Tooltip>
+              <Typography variant="subtitle1">Transaction ID</Typography>
             </Box>
             <Box sx={styles.txidContainer}>
-              <Box sx={{ flex: 1, overflow: 'hidden' }}>
-                <Box sx={{ display: 'flex', flexDirection: 'column' }}>
-                  <Box component="pre" sx={{ m: 0, fontFamily: 'inherit', fontSize: 'inherit', whiteSpace: 'pre' }}>
-                    <Box component="code" sx={styles.txid}>
-                      {firstLine}
-                    </Box>
-                  </Box>
-                  {secondLine && (
-                    <Box component="pre" sx={{ m: 0, fontFamily: 'inherit', fontSize: 'inherit', whiteSpace: 'pre' }}>
-                      <Box component="code" sx={styles.txid}>
-                        {secondLine}
-                      </Box>
-                    </Box>
-                  )}
-                </Box>
+              <Box component="code" sx={{ ...styles.txid, flex: 1, minWidth: 0 }}>
+                {txid || 'Unavailable'}
               </Box>
               <IconButton
+                aria-label="Copy transaction ID"
                 onClick={handleCopy}
-                disabled={copied}
-                size="small"
+                disabled={!txid || copyResult === 'success'}
                 sx={{
+                  minWidth: 44,
+                  minHeight: 44,
                   flexShrink: 0,
                   backgroundColor: theme.palette.mode === 'dark'
                     ? 'rgba(255, 255, 255, 0.08)'
@@ -215,89 +237,8 @@ const Action: FC<ActionProps> = ({
                   }
                 }}
               >
-                {copied ? <CheckIcon /> : <FileCopyIcon />}
+                {copyResult === 'success' ? <CheckIcon /> : <FileCopyIcon />}
               </IconButton>
-            </Box>
-          </Paper>
-
-          {/* Transaction Summary */}
-          <Paper elevation={0} sx={styles.detailCard}>
-            <Box sx={styles.sectionTitle}>
-              <Typography variant="h6">Transaction Summary</Typography>
-            </Box>
-            <Box sx={{ 
-              display: 'grid', 
-              gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr 1fr' }, 
-              gap: 2 
-            }}>
-              <Box sx={{
-                p: 2,
-                bgcolor: 'background.paper',
-                border: '1px solid',
-                borderColor: 'divider',
-                borderRadius: 1,
-                textAlign: 'center'
-              }}>
-                <Typography variant="body2" color="textSecondary" sx={{ mb: 1 }}>
-                  Total Input
-                </Typography>
-                <Typography 
-                  variant="h6" 
-                  sx={{ 
-                    fontFamily: 'monospace',
-                    fontWeight: 600,
-                    color: 'success.main'
-                  }}
-                >
-                  <AmountDisplay>{totalInputAmount}</AmountDisplay>
-                </Typography>
-              </Box>
-              
-              <Box sx={{
-                p: 2,
-                bgcolor: 'background.paper',
-                border: '1px solid',
-                borderColor: 'divider',
-                borderRadius: 1,
-                textAlign: 'center'
-              }}>
-                <Typography variant="body2" color="textSecondary" sx={{ mb: 1 }}>
-                  Total Output
-                </Typography>
-                <Typography 
-                  variant="h6" 
-                  sx={{ 
-                    fontFamily: 'monospace',
-                    fontWeight: 600,
-                    color: 'primary.main'
-                  }}
-                >
-                  <AmountDisplay>{totalOutputAmount}</AmountDisplay>
-                </Typography>
-              </Box>
-              
-              <Box sx={{
-                p: 2,
-                bgcolor: 'background.paper',
-                border: '1px solid',
-                borderColor: 'divider',
-                borderRadius: 1,
-                textAlign: 'center'
-              }}>
-                <Typography variant="body2" color="textSecondary" sx={{ mb: 1 }}>
-                  Network Fees
-                </Typography>
-                <Typography 
-                  variant="h6" 
-                  sx={{ 
-                    fontFamily: 'monospace',
-                    fontWeight: 600,
-                    color: 'warning.main'
-                  }}
-                >
-                  {fees == null ? 'Unavailable' : <AmountDisplay>{fees}</AmountDisplay>}
-                </Typography>
-              </Box>
             </Box>
           </Paper>
 
@@ -318,6 +259,9 @@ const Action: FC<ActionProps> = ({
                     sx={{
                       display: 'flex',
                       justifyContent: 'space-between',
+                      flexWrap: 'wrap',
+                      gap: 1,
+                      overflowWrap: 'anywhere',
                       alignItems: 'center',
                       p: 2,
                       bgcolor: 'background.paper',
@@ -326,7 +270,7 @@ const Action: FC<ActionProps> = ({
                       borderRadius: 1,
                     }}
                   >
-                    <Box sx={{ flex: 1, minWidth: 0 }}>
+                    <Box sx={{ flex: '1 1 8rem', minWidth: 0 }}>
                       <Typography 
                         variant="body2" 
                         color="textSecondary" 
@@ -338,7 +282,7 @@ const Action: FC<ActionProps> = ({
                         {input.inputDescription}
                       </Typography>
                     </Box>
-                    <Box sx={{ ml: 2, flexShrink: 0 }}>
+                    <Box sx={{ minWidth: 0, maxWidth: '100%' }}>
                       <Typography 
                         variant="body1" 
                         sx={{ 
@@ -376,6 +320,9 @@ const Action: FC<ActionProps> = ({
                     sx={{
                       display: 'flex',
                       justifyContent: 'space-between',
+                      flexWrap: 'wrap',
+                      gap: 1,
+                      overflowWrap: 'anywhere',
                       alignItems: 'center',
                       p: 2,
                       bgcolor: 'background.paper',
@@ -384,7 +331,7 @@ const Action: FC<ActionProps> = ({
                       borderRadius: 1,
                     }}
                   >
-                    <Box sx={{ flex: 1, minWidth: 0 }}>
+                    <Box sx={{ flex: '1 1 8rem', minWidth: 0 }}>
                       <Typography 
                         variant="body2" 
                         color="textSecondary" 
@@ -406,7 +353,7 @@ const Action: FC<ActionProps> = ({
                         {output.outputDescription}
                       </Typography>
                     </Box>
-                    <Box sx={{ ml: 2, flexShrink: 0 }}>
+                    <Box sx={{ minWidth: 0, maxWidth: '100%' }}>
                       <Typography 
                         variant="body1" 
                         sx={{ 
@@ -429,15 +376,17 @@ const Action: FC<ActionProps> = ({
         </Box>
       </AccordionDetails>
       <Snackbar
-        open={copied}
-        autoHideDuration={2000}
-        onClose={() => setCopied(false)}
+        open={Boolean(copyResult)}
+        autoHideDuration={copyResult === 'error' ? 6000 : 2000}
+        onClose={() => setCopyResult(undefined)}
         anchorOrigin={{
           vertical: 'top',
           horizontal: 'right',
         }}
       >
-        <Alert severity="success">Transaction ID copied!</Alert>
+        <Alert severity={copyResult}>
+          {copyResult === 'error' ? 'Select the transaction ID and copy it manually.' : 'Transaction ID copied.'}
+        </Alert>
       </Snackbar>
     </Accordion>
   );

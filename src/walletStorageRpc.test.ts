@@ -17,6 +17,8 @@ afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
 describe('backup activity diagnostics', () => {
   it.each([
     ['getSyncChunk', 'single wallet sync record within its response-size limit', 'sourceUpgradeRequired'],
+    ['processSyncChunk', 'Result must be unique.', 'referenceMismatch'],
+    ['processSyncChunk', 'Cannot uniquely match the stored transaction reference.', 'referenceMismatch'],
     ['commitSyncTransfer', 'current proof could not be verified', 'proofReconciliationRequired']
   ])('preserves %s recovery guidance without the RPC cause', (method, message, flag) => {
     const error = new WalletStorageProviderError({ kind: 'remote', url: 'https://backup.example.com' }, method, new Error(message))
@@ -57,7 +59,7 @@ describe('backup RPC recovery at the authenticated transport boundary', () => {
     expect(error).toMatchObject({ target: { kind: 'remote', url: 'https://backup.example.com' }, method, timedOut: true })
   })
 
-  it.each(['processSyncChunk', 'commitSyncTransfer', 'setActive', 'findOrInsertUser', 'findOrInsertSyncStateAuth'])(
+  it.each(['processSyncChunk', 'commitSyncTransfer', 'setActive', 'compareAndSetActive', 'findOrInsertUser', 'findOrInsertSyncStateAuth'])(
     'never automatically replays %s after an uncertain write outcome', async method => {
       const provider = client()
       const fetch = provider.transport().mockRejectedValue(timeout())

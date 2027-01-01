@@ -513,7 +513,7 @@ const AppAccess = () => {
               title="Spending Authorization"
               subtitle="Monthly spending privileges granted to this app."
             >
-              <SpendingAuthorizationList app={normalizedDomain} />
+              <SpendingAuthorizationList key={normalizedDomain} app={normalizedDomain} />
             </DetailsSection>
 
             <DetailsSection
@@ -574,7 +574,7 @@ const AppAccess = () => {
             title="Spending Authorization"
             subtitle="Monthly spending privileges granted to this app."
           >
-            <SpendingAuthorizationList app={normalizedDomain} />
+            <SpendingAuthorizationList key={normalizedDomain} app={normalizedDomain} />
           </DetailsSection>
 
           <DetailsSection

@@ -1,4 +1,5 @@
 import {
+  canRefreshBackups,
   normalizeWalletStorageTarget,
   walletStorageTargetId,
   type NetworkWalletStorageConfig,
@@ -81,4 +82,17 @@ export function reconcileBackupPreferences(
   const wanted = new Set(device.backups.map(walletStorageTargetId));
   const backups = config.backups.filter((target) => wanted.has(walletStorageTargetId(target)));
   return backups.length === config.backups.length ? config : { ...config, backups };
+}
+
+/** A pending addition only reserves its destination. Never sync during a primary handoff. */
+export function automaticBackupPlan(
+  config: NetworkWalletStorageConfig,
+  preferences: ResolvedBackupPreferences,
+  due: (target: WalletStorageTarget) => boolean
+) {
+  const enabled = preferences.automatic && canRefreshBackups(config);
+  return {
+    sync: enabled && config.backups.some(due),
+    setup: enabled ? missingPreferredBackups(config, preferences).find(due) : undefined,
+  };
 }

@@ -42,9 +42,6 @@ export default defineConfig({
     extensions: [".mjs", ".js", ".ts", ".jsx", ".tsx", ".json"],
     preserveSymlinks: true,
     dedupe: ["react", "react-dom"],
-    alias: {
-      '@bsv/wallet-toolbox-client/out/src/WalletSettingsManager': '@bsv/wallet-toolbox-client'
-    },
   },
 
   // optimizeDeps: {

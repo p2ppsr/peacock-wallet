@@ -61,3 +61,6 @@ self.onmessage = async ({ data }: MessageEvent<PortabilityRequest>) => {
     });
   }
 };
+
+// The client waits for all module imports before sending an archive request.
+self.postMessage({ type: 'ready' });

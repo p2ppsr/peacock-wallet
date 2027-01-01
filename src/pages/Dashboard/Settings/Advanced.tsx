@@ -326,9 +326,14 @@ const AdvancedSettings: React.FC = () => {
           variant='outlined'
           color='error'
           disabled={settingsLoading}
-          onClick={() => {
-            logout()
-            navigate('/')
+          onClick={async () => {
+            setSettingsLoading(true)
+            try {
+              await logout()
+              navigate('/')
+            } catch {
+              toast.error('Couldn’t finish signing out. Try again; your saved wallet copies have not been removed.')
+            } finally { setSettingsLoading(false) }
           }}
           sx={{ textTransform: 'none' }}
         >

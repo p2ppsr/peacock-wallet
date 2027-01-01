@@ -1,7 +1,7 @@
 import { StorageClient } from '@bsv/wallet-toolbox-client'
 import { backupLocationLabel } from './walletBackupPresentation'
 import type { WalletStorageTarget } from './walletStorageConfig'
-import { getBoundedWalletStorageDownloadChunk } from './walletStorageRuntime'
+import { getBoundedWalletStorageDownloadChunk, isAmbiguousBackupRecord } from './walletStorageRuntime'
 
 export interface WalletStorageFailure {
   target: WalletStorageTarget
@@ -9,6 +9,7 @@ export interface WalletStorageFailure {
   timedOut: boolean
   sourceUpgradeRequired?: boolean
   proofReconciliationRequired?: boolean
+  referenceMismatch?: boolean
 }
 
 /** Copy only display-safe failure fields; never retain RPC payloads or the cause. */
@@ -18,7 +19,8 @@ export function walletStorageFailureDetails (error: WalletStorageProviderError):
     method: error.method,
     timedOut: error.timedOut,
     sourceUpgradeRequired: error.sourceUpgradeRequired,
-    proofReconciliationRequired: error.proofReconciliationRequired
+    proofReconciliationRequired: error.proofReconciliationRequired,
+    referenceMismatch: error.referenceMismatch
   }
 }
 
@@ -35,6 +37,7 @@ export class WalletStorageProviderError extends Error implements WalletStorageFa
   readonly timedOut: boolean
   readonly sourceUpgradeRequired: boolean
   readonly proofReconciliationRequired: boolean
+  readonly referenceMismatch: boolean
   constructor (readonly target: WalletStorageTarget, readonly method: string, readonly cause: unknown) {
     const original = cause instanceof Error ? cause.message : String(cause)
     const detail = method === 'processSyncChunk' && /network error 413/.test(original)
@@ -44,6 +47,7 @@ export class WalletStorageProviderError extends Error implements WalletStorageFa
     this.name = 'WalletStorageProviderError'
     this.timedOut = /timed out waiting for authenticated response/i.test(detail)
     this.proofReconciliationRequired = (method === 'processSyncChunk' || method === 'commitSyncTransfer') && /current proof could not be verified/.test(original)
+    this.referenceMismatch = isAmbiguousBackupRecord(original)
     this.sourceUpgradeRequired = method === 'getSyncChunk' && /single wallet sync record within its response-size limit/.test(original)
   }
 }
@@ -69,7 +73,7 @@ export class WalletBackupStorageClient extends StorageClient {
   protected override async rpcCall<T> (method: string, params: unknown[]): Promise<T> {
     const safeRead = method === 'makeAvailable' || method === 'getSyncCheckpoint'
     const transferRequest = method.endsWith('SyncTransfer') || method.endsWith('SyncTransferPart')
-    const backupRequest = transferRequest || safeRead || ['getSyncChunk', 'processSyncChunk', 'setActive',
+    const backupRequest = transferRequest || safeRead || ['getSyncChunk', 'processSyncChunk', 'setActive', 'compareAndSetActive',
       'findOrInsertUser', 'findOrInsertSyncStateAuth'].includes(method)
     for (let attempt = 0; ; attempt++) {
       if ((transferRequest && method !== 'releaseSyncTransfer') || safeRead || method === 'getSyncChunk' || method === 'processSyncChunk') this.checkCancelled?.()

@@ -97,16 +97,14 @@ export default function BackupPreferences() {
           {shared ? 'Using device defaults' : 'Independent profile settings'}
         </Typography>
         <Typography variant="body2">
-          Each profile has its own wallet data and backup copies. Device defaults share the choice
-          of backup locations and automatic sync—not wallet data, keys, checkpoints or the main
-          location.
-        </Typography>
-        <Typography variant="body2">
           {shared
-            ? `Shared locations: ${wallet.deviceBackupPreferences.backups.map(backupLocationLabel).join(', ') || 'None'}.`
-            : 'Changes to this profile’s backup locations do not affect other profiles. Existing setups are preserved; you can adopt device defaults below.'}{' '}
-          Automatic sync is {wallet.backupPreferences.automatic ? 'on' : 'off'}.
+            ? 'Only the location choices and automatic sync setting are shared. Wallet data and keys stay separate.'
+            : 'Changes apply only to this profile.'}
+          {' '}Automatic sync is {wallet.backupPreferences.automatic ? 'on' : 'off'}.
         </Typography>
+        {shared && <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>
+          Shared locations: {wallet.deviceBackupPreferences.backups.map(backupLocationLabel).join(', ') || 'None'}
+        </Typography>}
         <Button sx={{ alignSelf: 'flex-start' }} variant="outlined" disabled={busy} onClick={edit}>
           Change backup preferences
         </Button>

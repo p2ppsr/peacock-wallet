@@ -437,3 +437,7 @@ export async function synchronizeConfiguredBackups (
     return message
   })
 }
+
+export function isAmbiguousBackupRecord (message: string): boolean {
+  return /result must be unique|ambiguous transaction|multiple matching transactions|ambiguous legacy transaction|cannot uniquely match the stored transaction reference|outpoint belongs to another transaction record/i.test(message)
+}

@@ -1,6 +1,12 @@
 import { walletErrorBody } from './walletErrorBody';
+import { resolveWalletSession, walletSessionOriginScope } from './walletSession';
 import {
   WalletInterface,
+  WalletSessionError,
+  validateWalletSessionRequest,
+  WALLET_SESSION_HEADER,
+  type WalletSessionRegistry,
+  type WalletSessionResult,
   CreateActionArgs,
   SignActionArgs,
   AbortActionArgs,
@@ -70,6 +76,7 @@ export type WalletBridgeInspector = {
   getPermissionBaseline: (originator: string) => Promise<PermissionBaselineCounts>;
   getActivePromptSummary?: () => ActivePromptSummary | null;
   warmStorageConnection?: () => void;
+  walletSessions?: WalletSessionRegistry;
 };
 
 let activeListenerToken = 0;
@@ -253,9 +260,10 @@ export const onWalletReady = async (
   detachActiveListener();
   const listenerToken = ++activeListenerToken;
   const requestQueue = new AsyncRequestQueue(8, 256);
-  const wallet = rawWallet;
 
-  const handleWalletRequest = async (payloadText: string, requestIdHint?: number): Promise<void> => {
+  type ScopedRequest = { wallet: WalletInterface } | { session: WalletSessionResult; origin: string; scope: string } | { error: unknown };
+  const handleWalletRequest = async (payloadText: string, requestIdHint?: number, scoped?: ScopedRequest): Promise<void> => {
+    const wallet = scoped && 'wallet' in scoped ? scoped.wallet : rawWallet;
     let responded = false;
     let requestId: number | undefined = requestIdHint;
     let response: HttpWalletResponse | undefined;
@@ -265,6 +273,7 @@ export const onWalletReady = async (
         throw new HttpRequestError(400, 'Invalid request payload', INVALID_REQUEST);
       }
 
+      if (scoped && 'error' in scoped) throw scoped.error;
       await yieldToMainThread();
 
       const req = JSON.parse(payloadText);
@@ -290,6 +299,7 @@ export const onWalletReady = async (
       }
 
       function responseFromError(error: unknown, method: string): { request_id: number; status: number; body: unknown } {
+        if (error instanceof WalletSessionError) throw error;
         console.error(`${method} error:`, error)
         return {
           request_id: req.request_id,
@@ -301,6 +311,22 @@ export const onWalletReady = async (
       const path = normalizeBridgePath(req.path);
 
       switch (path) {
+        case '/walletSession': {
+          if (req.method !== 'POST') {
+            response = { request_id: req.request_id, status: 405,
+              body: { code: INVALID_REQUEST, message: 'Connect a wallet session using POST.' } };
+          } else if (!inspector?.walletSessions) {
+            response = { request_id: req.request_id, status: 404,
+              body: { code: UNKNOWN_WALLET_PATH, message: 'Wallet sessions are unavailable.' } };
+          } else {
+            if (!scoped || !('session' in scoped)) throw new WalletSessionError();
+            // Recheck the ingress capture after queueing and scheduling.
+            inspector.walletSessions.resolve(scoped.session.sessionToken, scoped.origin, scoped.scope);
+            response = { request_id: req.request_id, status: 200, body: scoped.session };
+          }
+          break;
+        }
+
         case '/__wallet-inspect/permission-baseline': {
           if (!import.meta.env.DEV || !inspector) {
             response = {
@@ -337,7 +363,7 @@ export const onWalletReady = async (
         // 1. createAction
         case '/createAction': {
           try {
-            inspector?.warmStorageConnection?.()
+            if (!scoped) inspector?.warmStorageConnection?.()
             const args = parseWalletPayload(req.body) as CreateActionArgs;
 
             const result = await wallet.createAction(args, origin)
@@ -469,7 +495,7 @@ export const onWalletReady = async (
             console.error('getPublicKey error:', error)
             response = {
               request_id: req.request_id,
-              status: 400,
+              status: error instanceof WalletSessionError ? 409 : 400,
               body: walletErrorBody(error),
             }
           }
@@ -491,7 +517,7 @@ export const onWalletReady = async (
             console.error('revealCounterpartyKeyLinkage error:', error)
             response = {
               request_id: req.request_id,
-              status: 400,
+              status: error instanceof WalletSessionError ? 409 : 400,
               body: walletErrorBody(error),
             }
           }
@@ -513,7 +539,7 @@ export const onWalletReady = async (
             console.error('revealSpecificKeyLinkage error:', error)
             response = {
               request_id: req.request_id,
-              status: 400,
+              status: error instanceof WalletSessionError ? 409 : 400,
               body: walletErrorBody(error),
             }
           }
@@ -535,7 +561,7 @@ export const onWalletReady = async (
             console.error('encrypt error:', error)
             response = {
               request_id: req.request_id,
-              status: 400,
+              status: error instanceof WalletSessionError ? 409 : 400,
               body: walletErrorBody(error),
             }
           }
@@ -557,7 +583,7 @@ export const onWalletReady = async (
             console.error('decrypt error:', error)
             response = {
               request_id: req.request_id,
-              status: 400,
+              status: error instanceof WalletSessionError ? 409 : 400,
               body: walletErrorBody(error),
             }
           }
@@ -579,7 +605,7 @@ export const onWalletReady = async (
             console.error('createHmac error:', error)
             response = {
               request_id: req.request_id,
-              status: 400,
+              status: error instanceof WalletSessionError ? 409 : 400,
               body: walletErrorBody(error),
             }
           }
@@ -601,7 +627,7 @@ export const onWalletReady = async (
             console.error('verifyHmac error:', error)
             response = {
               request_id: req.request_id,
-              status: 400,
+              status: error instanceof WalletSessionError ? 409 : 400,
               body: walletErrorBody(error),
             }
           }
@@ -623,7 +649,7 @@ export const onWalletReady = async (
             console.error('createSignature error:', error)
             response = {
               request_id: req.request_id,
-              status: 400,
+              status: error instanceof WalletSessionError ? 409 : 400,
               body: walletErrorBody(error),
             }
           }
@@ -645,7 +671,7 @@ export const onWalletReady = async (
             console.error('verifySignature error:', error)
             response = {
               request_id: req.request_id,
-              status: 400,
+              status: error instanceof WalletSessionError ? 409 : 400,
               body: walletErrorBody(error),
             }
           }
@@ -767,7 +793,7 @@ export const onWalletReady = async (
             console.error('isAuthenticated error:', error)
             response = {
               request_id: req.request_id,
-              status: 400,
+              status: error instanceof WalletSessionError ? 409 : 400,
               body: walletErrorBody(error),
             }
           }
@@ -787,7 +813,7 @@ export const onWalletReady = async (
             console.error('waitForAuthentication error:', error)
             response = {
               request_id: req.request_id,
-              status: 400,
+              status: error instanceof WalletSessionError ? 409 : 400,
               body: walletErrorBody(error),
             }
           }
@@ -807,7 +833,7 @@ export const onWalletReady = async (
             console.error('getHeight error:', error)
             response = {
               request_id: req.request_id,
-              status: 400,
+              status: error instanceof WalletSessionError ? 409 : 400,
               body: walletErrorBody(error),
             }
           }
@@ -829,7 +855,7 @@ export const onWalletReady = async (
             console.error('getHeaderForHeight error:', error)
             response = {
               request_id: req.request_id,
-              status: 400,
+              status: error instanceof WalletSessionError ? 409 : 400,
               body: walletErrorBody(error),
             }
           }
@@ -849,7 +875,7 @@ export const onWalletReady = async (
             console.error('getNetwork error:', error)
             response = {
               request_id: req.request_id,
-              status: 400,
+              status: error instanceof WalletSessionError ? 409 : 400,
               body: walletErrorBody(error),
             }
           }
@@ -869,7 +895,7 @@ export const onWalletReady = async (
             console.error('getVersion error:', error)
             response = {
               request_id: req.request_id,
-              status: 400,
+              status: error instanceof WalletSessionError ? 409 : 400,
               body: walletErrorBody(error),
             }
           }
@@ -897,6 +923,14 @@ export const onWalletReady = async (
       await safeEmitResponse(response.request_id, response.status, response.body);
       responded = true;
     } catch (error) {
+      if (error instanceof WalletSessionError) {
+        const id = requestId ?? extractRequestId(payloadText);
+        if (typeof id === 'number') {
+          await safeEmitResponse(id, 409, { code: error.code, message: error.message });
+          responded = true;
+        }
+        return;
+      }
       if (error instanceof HttpRequestError) {
         console.warn('Wallet request rejected:', error.message);
         const id = requestId ?? extractRequestId(payloadText);
@@ -939,12 +973,36 @@ export const onWalletReady = async (
   const unlisten = await listen('http-request', (event) => {
     const payloadText = typeof event.payload === 'string' ? event.payload : '';
     const requestIdHint = extractRequestId(payloadText);
+    let scoped: ScopedRequest | undefined;
+    try {
+      const request = JSON.parse(payloadText);
+      const headers = normalizeBridgeHeaders(request.headers);
+      const token = headers[WALLET_SESSION_HEADER.toLowerCase()];
+      const isHandshake = normalizeBridgePath(request.path) === '/walletSession' && request.method === 'POST';
+      if (token !== undefined || (isHandshake && inspector?.walletSessions)) {
+        if (!inspector?.walletSessions) throw new WalletSessionError();
+        const origin = parseBridgeOrigin(headers);
+        const scope = walletSessionOriginScope(headers, origin);
+        if (isHandshake && token !== undefined) inspector.walletSessions.resolve(token, origin, scope);
+        if (isHandshake) {
+          let expected;
+          try { expected = parseWalletPayload(request.body); }
+          catch { throw new HttpRequestError(400, 'Invalid wallet session request.', INVALID_REQUEST); }
+          scoped = { session: inspector.walletSessions.create(validateWalletSessionRequest(expected), origin, scope), origin, scope };
+        } else {
+          scoped = { wallet: resolveWalletSession(inspector.walletSessions, token, origin, scope) };
+        }
+      }
+    } catch (error) {
+      scoped = { error: error instanceof WalletBridgeOriginError ? toHttpRequestError(error) : error };
+    }
 
     const accepted = requestQueue.enqueue(async () => {
       if (listenerToken !== activeListenerToken) {
         if (typeof requestIdHint === 'number') {
           await safeEmitResponse(requestIdHint, 409, {
-            message: 'Wallet session changed. Please retry your request.'
+            code: 'WALLET_SESSION_CHANGED',
+            message: 'Your wallet profile changed. Reconnect and review this payment again.'
           });
         } else {
           console.warn('Dropping wallet request because session changed before processing.');
@@ -953,7 +1011,7 @@ export const onWalletReady = async (
       }
 
       try {
-        await handleWalletRequest(payloadText, requestIdHint);
+        await handleWalletRequest(payloadText, requestIdHint, scoped);
       } catch (error) {
         console.error('Unhandled wallet request error:', error);
       }

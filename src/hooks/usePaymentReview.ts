@@ -7,13 +7,14 @@ interface PaymentDetails {
   recipient: string
   chain: string
   amount: number
+  entry?: string
   route: string
   host: string
 }
 
 export function samePayment(a: PaymentDetails, b: PaymentDetails): boolean {
   return a.wallet === b.wallet && a.client === b.client && a.sender === b.sender && a.recipient === b.recipient &&
-    a.chain === b.chain && a.amount === b.amount && a.route === b.route && a.host === b.host
+    a.chain === b.chain && a.amount === b.amount && a.entry === b.entry && a.route === b.route && a.host === b.host
 }
 
 export function usePaymentReview(details: PaymentDetails, onChange: (message: string) => void) {
@@ -32,14 +33,22 @@ export function usePaymentReview(details: PaymentDetails, onChange: (message: st
       onChange(changed)
     }
   }, [details, review, onChange])
+  const assertReview = (expected: PaymentDetails | null) => {
+    if (!expected || approved.current !== expected || !latest.current || !samePayment(expected, latest.current)) throw new Error(changed)
+  }
   return {
     confirmOpen: review !== null && samePayment(review, details),
     setConfirmOpen(open: boolean) {
       approved.current = open ? details : null
       setReview(approved.current)
     },
+    beginReview() {
+      approved.current = details
+      setReview(details)
+      return () => assertReview(details)
+    },
     assertCurrent() {
-      if (!review || approved.current !== review || !latest.current || !samePayment(review, latest.current)) throw new Error(changed)
+      assertReview(review)
     }
   }
 }

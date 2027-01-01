@@ -14,6 +14,7 @@ export interface PendingWalletStorageOperation {
   kind: WalletStorageOperationKind
   target: WalletStorageTarget
   startedAt: string
+  providerKeys?: string[]
 }
 
 export interface NetworkWalletStorageConfig {
@@ -379,11 +380,9 @@ export function recoverPendingWalletStorageOperation (
   config: NetworkWalletStorageConfig
 ): NetworkWalletStorageConfig {
   const pending = config.pendingOperation
-  if (!pending) return config
-  const recovered = pending.kind === 'add-backup'
-    ? addBackupTarget(config, pending.target)
-    : config
-  return clearPendingWalletStorageOperation(recovered)
+  // A primary change requires provider readback, even if the original target is offline.
+  if (!pending || pending.kind === 'set-primary') return config
+  return clearPendingWalletStorageOperation(addBackupTarget(config, pending.target))
 }
 
 export function markWalletStorageSynced (
@@ -394,4 +393,12 @@ export function markWalletStorageSynced (
   const next = { ...config.lastSuccessfulSyncAt }
   for (const target of targets) next[walletStorageTargetId(target)] = syncedAt
   return { ...config, lastSuccessfulSyncAt: next }
+}
+
+/** A new location stays detached until setup resumes. Never sync across a handoff. */
+export function canRefreshBackups (config: NetworkWalletStorageConfig): boolean {
+  const pending = config.pendingOperation
+  if (!pending) return true
+  return pending.kind === 'add-backup' && ![config.primary, ...config.backups]
+    .some(target => walletStorageTargetsEqual(target, pending.target))
 }

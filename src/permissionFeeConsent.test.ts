@@ -99,3 +99,15 @@ describe('portable permission changes', () => {
     expect(operations.listSpendingAuthorizations).toHaveBeenLastCalledWith({ originator: 'wallet.example' })
   })
 })
+
+describe('spending consent boundaries', () => {
+  it.each([0, -1, 1.5, Infinity, NaN, 2_100_000_000_000_001, '1e3'])('rejects a malformed cap (%s) before any grant', async input => {
+    const { manager, operations } = fixture()
+    const amount = input as number
+    await expect(manager.grantPermission({ requestID: 'single', amount })).rejects.toThrow('Invalid monthly')
+    await expect(manager.grantGroupedPermission({ requestID: 'group', granted: { spendingAuthorization: { amount, description: 'Auto payments' } } })).rejects.toThrow('Invalid monthly')
+    expect(operations.grantPermission).not.toHaveBeenCalled()
+    expect(operations.grantGroupedPermission).not.toHaveBeenCalled()
+    expect(currentFeeDecision()).toBeNull()
+  })
+})

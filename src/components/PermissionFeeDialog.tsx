@@ -28,7 +28,7 @@ export function PermissionFeeDialog() {
     <DialogTitle id="access-fee-title" sx={{ py: 1.5, lineHeight: 1.25 }}>{pending.action === 'Save access' ? 'Save for future requests?' : pending.action + '?'}</DialogTitle>
     <DialogContent id="access-fee-details" sx={{ flex: '0 0 auto', overflow: 'visible' }}><Stack spacing={1} pt={1.5}>
       {origin && <Typography sx={{ overflowWrap: 'anywhere' }}>{origin}</Typography>}
-      {pending.amount !== undefined && <Typography>The app can spend up to {pending.amount.toLocaleString()} sats each month.</Typography>}
+      {pending.amount !== undefined && <Typography>The app can spend up to {pending.amount.toLocaleString()} {wallet.environment.chain === 'ttn' ? 'test sats' : 'sats'} each month.</Typography>}
       {pending.count && pending.count > 1
         ? <Typography>Saving {pending.count} permissions can take several transactions. Network and storage fees may apply to each. The total is unavailable.</Typography>
         : <Typography>Network and storage fees may apply. The exact fee is unavailable.</Typography>}

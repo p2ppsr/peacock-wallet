@@ -37,7 +37,7 @@ const AmountDisplay: React.FC<Props> = ({ abbreviate, showPlus, description, chi
   const theme: any = useTheme()
 
   // Get current settings directly from context
-  const { settings } = useContext(WalletContext)
+  const { settings, network } = useContext(WalletContext)
   const settingsCurrency: string = (settings?.currency || '').toString().toUpperCase()
 
   // Retrieve necessary values and functions from the ExchangeRateContext
@@ -172,8 +172,20 @@ const AmountDisplay: React.FC<Props> = ({ abbreviate, showPlus, description, chi
   );
 
   // Updated component return with direct event handling
-  if (readOnly && !settingsCurrency) {
-    return <span style={{ color }}>{isFiatPreferred ? formattedFiatAmount : formattedSatoshis}</span>
+  if (network === 'teratestnet') {
+    const value = Number(children)
+    if ((typeof children !== 'number' && typeof children !== 'string') ||
+        (typeof children === 'string' && !children.trim()) || !Number.isSafeInteger(value)) {
+      return <span>Unavailable</span>
+    }
+    return <span>{showPlus && value > 0 ? '+' : ''}{value.toLocaleString()} test sats</span>
+  }
+
+  if (readOnly) {
+    const preferFiat = settingsCurrency
+      ? settingsCurrency === 'USD' || typeof fiatPerUSD?.[settingsCurrency] === 'number'
+      : isFiatPreferred
+    return <span>{preferFiat && formattedFiatAmount !== '...' ? formattedFiatAmount : formattedSatoshis}</span>
   }
 
   if (settingsCurrency) {
