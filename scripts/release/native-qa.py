@@ -199,7 +199,9 @@ class TrustDecision:
             elif b"Waiting for the macOS certificate decision before quitting." in line:
                 self.quit_deferred.set()
             elif (b"macOS authorized the local HTTPS certificate." in line or
-                  b"macOS did not enable system trust for local HTTPS:" in line):
+                  b"macOS did not enable system trust for local HTTPS:" in line or
+                  b"macOS enabled this user's local HTTPS certificate." in line or
+                  b"macOS did not enable user trust for local HTTPS:" in line):
                 self.completed.set()
 
 
@@ -258,30 +260,106 @@ def ordinary_mac_quit(helper, process, decision, env):
     require_quiet_mac(helper, decision, env)
 
 
-def explicit_mac_request(helper, process, decision, env, route):
+def mac_ssl_trusted(helper, certificate, env):
+    result = subprocess.run([helper, "ssl-trust", str(certificate)], env=env, timeout=12,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    require(result.returncode in (0, 61), "Default macOS SSL trust evaluation failed")
+    return result.returncode == 0
+
+
+def mac_connection_result(helper, process, env):
+    result = subprocess.run([helper, "connection-result", str(process.pid)], env=env, timeout=7,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    require(result.returncode in (0, 60, 63, 64), "Secure connection result was not recognized")
+    return {0: "success", 60: None, 63: "failure", 64: "preserved"}[result.returncode]
+
+
+def require_served_leaf(certificate):
+    require(ssl.PEM_cert_to_DER_cert(certificate.read_text()) == certificate.with_suffix(".der").read_bytes(),
+            "SSL trust witness does not match the served certificate")
+
+
+def explicit_mac_request(helper, process, decision, env, route, certificate):
     operations = {"system": "quit", "tray": "tray-quit", "app-menu": "app-quit"}
     require(route in operations, "Unknown Mac quit route")
+    require_served_leaf(certificate)
+    original = (read_hash(certificate), read_hash(certificate.with_suffix(".der")))
     require_quiet_mac(helper, decision, env)
+    require(not mac_ssl_trusted(helper, certificate.with_suffix(".der"), env),
+            "Fresh certificate was already trusted before the user choice")
     wallet_control(helper, "connect", process, env)
     wallet_control(helper, "not-now", process, env)
     require_quiet_mac(helper, decision, env)
+    require(original == (read_hash(certificate), read_hash(certificate.with_suffix(".der"))),
+            "Declining secure access changed the wallet certificate")
+    require(not mac_ssl_trusted(helper, certificate.with_suffix(".der"), env),
+            "Declining secure access enabled macOS SSL trust")
+    require(mac_connection_result(helper, process, env) is None,
+            "Declining secure access started a trust result")
     wallet_control(helper, "connect", process, env)
     wallet_control(helper, "confirm", process, env)
+    def complete(result):
+        require(result == "success", "Wallet did not enable the requested user SSL trust")
+        require(mac_ssl_trusted(helper, certificate.with_suffix(".der"), env),
+                "Wallet reported success without default macOS SSL trust")
+        require(not consent_windows(helper, env), "Unexpected authorization remained after success")
+        require(original == (read_hash(certificate), read_hash(certificate.with_suffix(".der"))),
+                "Enabling secure access changed the wallet certificate")
+        check_bridge("http://127.0.0.1:3321")
+        check_bridge("https://127.0.0.1:2121", ssl.create_default_context(cafile=str(certificate)))
+        wallet_control(helper, "dismiss-result", process, env)
+        wallet_control(helper, operations[route], process, env)
+        require(process.wait(timeout=12) == 0, "Wallet did not quit after completed trust")
+        return "completed"
+
     deadline = time.monotonic() + 30
     while True:
         require(process.poll() is None, "Wallet closed during explicit authorization")
-        require(not decision.completed.is_set(), "No pending user decision available on this runner")
+        result = mac_connection_result(helper, process, env)
+        if result is not None:
+            return complete(result)
         windows = consent_windows(helper, env)
-        if decision.requested.is_set() and windows:
+        if windows:
+            # Recheck the actual result immediately before exercising a pending
+            # decision. User-domain trust may finish without an admin prompt.
+            result = mac_connection_result(helper, process, env)
+            if result is not None:
+                return complete(result)
+            if decision.completed.is_set():
+                require(time.monotonic() < deadline, "Completed trust result was not observed")
+                time.sleep(0.25)
+                continue
+            decision.requested.set()
             break
-        require(time.monotonic() < deadline, "Explicit user authorization was not observed")
+        require(time.monotonic() < deadline, "Explicit user trust result or pending decision was not observed")
         time.sleep(0.25)
     wallet_control(helper, operations[route], process, env)
-    wallet_control(helper, "quit-guidance", process, env)
-    require(decision.quit_deferred.wait(timeout=2) and process.poll() is None and not decision.completed.is_set(),
-            "Wallet did not defer quit")
-    require(bool(windows.intersection(consent_windows(helper, env))),
-            "Original macOS authorization no longer pending")
+    def completed_after_pending():
+        require(mac_ssl_trusted(helper, certificate.with_suffix(".der"), env),
+                "Completed pending decision did not enable default macOS SSL trust")
+        require(original == (read_hash(certificate), read_hash(certificate.with_suffix(".der"))),
+                "Completing the pending decision changed the wallet certificate")
+        require(not consent_windows(helper, env), "Completed decision left an authorization window")
+        require(process.wait(timeout=12) == 0, "Wallet did not quit after its pending decision completed")
+        return "completed-after-pending"
+
+    try:
+        wallet_control(helper, "quit-guidance", process, env)
+    except CheckFailure:
+        # The person may finish the genuine platform decision after Quit was
+        # queued. A disappeared window alone is never evidence of success.
+        if decision.completed.is_set():
+            return completed_after_pending()
+        raise
+    if decision.completed.is_set():
+        return completed_after_pending()
+    pending = decision.quit_deferred.wait(timeout=2) and process.poll() is None and not decision.completed.is_set()
+    same_window = bool(windows.intersection(consent_windows(helper, env)))
+    if decision.completed.is_set():
+        return completed_after_pending()
+    require(pending, "Wallet did not defer quit")
+    require(same_window, "Original macOS authorization no longer pending")
+    return "pending"
 
 
 def exercise(root, role, *, explicit=False):
@@ -346,10 +424,17 @@ def exercise(root, role, *, explicit=False):
                     raise
                 time.sleep(1)
         if explicit:
-            explicit_mac_request(helper, process, decision, env, os.environ["MAC_QA_QUIT_ROUTE"])
-            print("The wallet requested authorization only after the menu action, stayed open on Quit "
-                  "and showed the instruction to finish or cancel. A person's decision and subsequent exit "
-                  "remain unwitnessed.")
+            outcome = explicit_mac_request(helper, process, decision, env, os.environ["MAC_QA_QUIT_ROUTE"], cert)
+            if outcome == "completed":
+                print("Not now kept the certificate and default SSL trust unchanged. Explicit Continue "
+                      "enabled default user SSL trust, both bridges worked and the wallet quit cleanly.")
+            elif outcome == "completed-after-pending":
+                print("Not now kept the certificate and default SSL trust unchanged. The genuine pending "
+                      "decision completed after Quit; default macOS SSL trust passed and the wallet exited cleanly.")
+            else:
+                print("The wallet requested authorization only after the menu action, stayed open on Quit "
+                      "and showed the instruction to finish or cancel. Actual trust and the person's decision "
+                      "remain unwitnessed; the original macOS authorization is still pending.")
         elif mac:
             ordinary_mac_quit(helper, process, decision, env)
             checkpoint.write_text(json.dumps({"candidate": state, "certificate": read_hash(cert)}))

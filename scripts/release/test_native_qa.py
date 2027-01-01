@@ -175,6 +175,167 @@ class NativeQA(unittest.TestCase):
                 patch.object(native, "wallet_control"), self.assertRaises(native.CheckFailure):
             native.ordinary_mac_quit(None, process, decision, {})
 
+    def test_current_confirmation_copy_matches_the_signed_user_scoped_offer(self):
+        explanation = "Some browser apps use HTTPS to reach this wallet on your Mac. Continue to let macOS trust this wallet’s local connection for your user account. Existing certificate restrictions will be kept."
+        self.assertIn(explanation, (Path(__file__).parents[2] / "src-tauri/src/tls/macos_trust.rs").read_text())
+        self.assertIn(explanation, Path(__file__).with_name("mac-qa-controls.swift").read_text())
+
+    def test_current_user_trust_markers_are_not_discarded(self):
+        for line in (b"macOS enabled this user's local HTTPS certificate.\n",
+                     b"macOS did not enable user trust for local HTTPS: cancelled\n"):
+            decision = native.TrustDecision()
+            decision.observe(io.BytesIO(line))
+            self.assertTrue(decision.completed.is_set())
+
+    def test_os_trust_witness_distinguishes_rejection_from_invalid_evaluation(self):
+        for code, expected in ((0, True), (61, False)):
+            with patch.object(native.subprocess, "run", return_value=Mock(returncode=code)):
+                self.assertEqual(native.mac_ssl_trusted("helper", Path("leaf.der"), {}), expected)
+        for code in (1, 62, 77):
+            with patch.object(native.subprocess, "run", return_value=Mock(returncode=code)), self.assertRaises(native.CheckFailure):
+                native.mac_ssl_trusted("helper", Path("leaf.der"), {})
+
+    def test_result_witness_rejects_unknown_dialogs_and_distinguishes_absence(self):
+        for code, expected in ((0, "success"), (60, None), (63, "failure"), (64, "preserved")):
+            with patch.object(native.subprocess, "run", return_value=Mock(returncode=code)):
+                self.assertEqual(native.mac_connection_result("helper", Mock(pid=123), {}), expected)
+        with patch.object(native.subprocess, "run", return_value=Mock(returncode=65)), self.assertRaises(native.CheckFailure):
+            native.mac_connection_result("helper", Mock(pid=123), {})
+
+    def test_os_trust_witness_must_be_the_exact_served_leaf(self):
+        with tempfile.TemporaryDirectory() as temp:
+            pem = Path(temp) / "leaf.pem"
+            pem.write_text("fixture PEM read through the mocked standard decoder")
+            with patch.object(native.ssl, "PEM_cert_to_DER_cert", return_value=b"served"):
+                pem.with_suffix(".der").write_bytes(b"served")
+                native.require_served_leaf(pem)
+                pem.with_suffix(".der").write_bytes(b"different")
+                with self.assertRaisesRegex(native.CheckFailure, "does not match"):
+                    native.require_served_leaf(pem)
+
+    def test_trust_helper_timeout_cannot_count_as_untrusted(self):
+        with patch.object(native.subprocess, "run", side_effect=subprocess.TimeoutExpired("helper", 12)), \
+                self.assertRaises(subprocess.TimeoutExpired):
+            native.mac_ssl_trusted("helper", Path("leaf.der"), {})
+
+    def test_completed_user_trust_requires_actual_os_trust_bridges_and_clean_quit(self):
+        for route, expected in (("system", "quit"), ("app-menu", "app-quit"), ("tray", "tray-quit")):
+            process = Mock(pid=123)
+            process.poll.return_value = None
+            process.wait.return_value = 0
+            with self.subTest(route=route), \
+                    patch.object(native, "consent_windows", return_value=set()), \
+                    patch.object(native, "require_served_leaf"), \
+                    patch.object(native, "read_hash", return_value="same"), \
+                    patch.object(native, "mac_ssl_trusted", side_effect=[False, False, True]), \
+                    patch.object(native, "mac_connection_result", side_effect=[None, "success"]), \
+                    patch.object(native.ssl, "create_default_context", return_value="exact-leaf-context"), \
+                    patch.object(native, "check_bridge") as bridge, \
+                    patch.object(native, "wallet_control") as control:
+                self.assertEqual(native.explicit_mac_request(None, process, native.TrustDecision(), {}, route, Path("leaf.pem")), "completed")
+            self.assertEqual([c.args[1] for c in control.call_args_list],
+                             ["connect", "not-now", "connect", "confirm", "dismiss-result", expected])
+            self.assertEqual(bridge.call_args_list[0].args, ("http://127.0.0.1:3321",))
+            self.assertEqual(bridge.call_args_list[1].args, ("https://127.0.0.1:2121", "exact-leaf-context"))
+            process.wait.assert_called_once_with(timeout=12)
+
+    def test_decline_cannot_change_certificate_enable_trust_or_open_result(self):
+        cases = [(["before", "der", "after", "der"], [False], None),
+                 (["same"] * 4, [False, True], None),
+                 (["same"] * 4, [False, False], "success")]
+        for hashes, trusted, result in cases:
+            process = Mock(pid=123)
+            process.poll.return_value = None
+            with self.subTest(hashes=hashes, trusted=trusted, result=result), \
+                    patch.object(native, "consent_windows", return_value=set()), \
+                    patch.object(native, "require_served_leaf"), \
+                    patch.object(native, "read_hash", side_effect=hashes), \
+                    patch.object(native, "mac_ssl_trusted", side_effect=trusted), \
+                    patch.object(native, "mac_connection_result", return_value=result), \
+                    patch.object(native, "wallet_control") as control, self.assertRaises(native.CheckFailure):
+                native.explicit_mac_request(None, process, native.TrustDecision(), {}, "system", Path("leaf.pem"))
+            self.assertEqual([c.args[1] for c in control.call_args_list], ["connect", "not-now"])
+
+    def test_failed_preserved_and_false_success_results_cannot_pass(self):
+        for result in ("failure", "preserved", "success"):
+            process = Mock(pid=123)
+            process.poll.return_value = None
+            with self.subTest(result=result), \
+                    patch.object(native, "consent_windows", return_value=set()), \
+                    patch.object(native, "require_served_leaf"), \
+                    patch.object(native, "read_hash", return_value="same"), \
+                    patch.object(native, "mac_ssl_trusted", return_value=False), \
+                    patch.object(native, "mac_connection_result", side_effect=[None, result]), \
+                    patch.object(native, "wallet_control") as control, self.assertRaises(native.CheckFailure):
+                native.explicit_mac_request(None, process, native.TrustDecision(), {}, "system", Path("leaf.pem"))
+            self.assertNotIn("quit", [c.args[1] for c in control.call_args_list])
+
+    def test_unknown_or_absent_outcome_cannot_succeed(self):
+        process = Mock(pid=123)
+        process.poll.return_value = None
+        with patch.object(native, "consent_windows", return_value=set()), \
+                patch.object(native, "require_served_leaf"), \
+                patch.object(native, "read_hash", return_value="same"), \
+                patch.object(native, "mac_ssl_trusted", return_value=False), \
+                patch.object(native, "mac_connection_result", return_value=None), \
+                patch.object(native.time, "monotonic", side_effect=[0, 31]), \
+                patch.object(native, "wallet_control"), self.assertRaisesRegex(native.CheckFailure, "not observed"):
+            native.explicit_mac_request(None, process, native.TrustDecision(), {}, "system", Path("leaf.pem"))
+
+    def test_real_completion_between_window_detection_and_quit_uses_completed_path(self):
+        process = Mock(pid=123)
+        process.poll.return_value = None
+        process.wait.return_value = 0
+        with patch.object(native, "consent_windows", side_effect=[set(), set(), {b"19"}, set()]), \
+                patch.object(native, "require_served_leaf"), \
+                patch.object(native, "read_hash", return_value="same"), \
+                patch.object(native, "mac_ssl_trusted", side_effect=[False, False, True]), \
+                patch.object(native, "mac_connection_result", side_effect=[None, None, "success"]), \
+                patch.object(native.ssl, "create_default_context"), \
+                patch.object(native, "check_bridge"), \
+                patch.object(native, "wallet_control") as control:
+            self.assertEqual(native.explicit_mac_request(None, process, native.TrustDecision(), {}, "system", Path("leaf.pem")), "completed")
+        self.assertNotIn("quit-guidance", [c.args[1] for c in control.call_args_list])
+
+    def test_pending_completion_needs_os_trust_and_clean_exit_not_disappearance(self):
+        for trusted in (False, True):
+            process = Mock(pid=123)
+            process.poll.return_value = None
+            process.wait.return_value = 0
+            decision = native.TrustDecision()
+            def control(_helper, operation, _process, _env):
+                if operation == "quit-guidance":
+                    decision.completed.set()
+                    raise native.CheckFailure("no longer pending")
+            with self.subTest(trusted=trusted), \
+                    patch.object(native, "consent_windows", side_effect=[set(), set(), {b"19"}, set()]), \
+                    patch.object(native, "require_served_leaf"), \
+                    patch.object(native, "read_hash", return_value="same"), \
+                    patch.object(native, "mac_ssl_trusted", side_effect=[False, False, trusted]), \
+                    patch.object(native, "mac_connection_result", return_value=None), \
+                    patch.object(native, "wallet_control", side_effect=control):
+                if trusted:
+                    self.assertEqual(native.explicit_mac_request(None, process, decision, {}, "system", Path("leaf.pem")), "completed-after-pending")
+                else:
+                    with self.assertRaises(native.CheckFailure):
+                        native.explicit_mac_request(None, process, decision, {}, "system", Path("leaf.pem"))
+
+    def test_completion_immediately_after_guidance_also_checks_real_trust(self):
+        process = Mock(pid=123)
+        process.poll.return_value = None
+        process.wait.return_value = 0
+        decision = native.TrustDecision()
+        def control(_helper, operation, _process, _env):
+            if operation == "quit-guidance":
+                decision.completed.set()
+        with patch.object(native, "consent_windows", side_effect=[set(), set(), {b"19"}, set()]), \
+                patch.object(native, "require_served_leaf"), \
+                patch.object(native, "read_hash", return_value="same"), \
+                patch.object(native, "mac_ssl_trusted", side_effect=[False, False, True]), \
+                patch.object(native, "mac_connection_result", return_value=None), \
+                patch.object(native, "wallet_control", side_effect=control):
+            self.assertEqual(native.explicit_mac_request(None, process, decision, {}, "system", Path("leaf.pem")), "completed-after-pending")
+
     def test_explicit_user_action_and_deferred_quit_routes(self):
         for route, expected in (("system", "quit"), ("app-menu", "app-quit"), ("tray", "tray-quit")):
             with self.subTest(route):
@@ -189,8 +350,12 @@ class NativeQA(unittest.TestCase):
                     if action in ("quit", "app-quit", "tray-quit"):
                         decision.quit_deferred.set()
                 with patch.object(native, "consent_windows", side_effect=[set(), set(), {b"19"}, {b"19"}]), \
+                        patch.object(native, "require_served_leaf"), \
+                    patch.object(native, "read_hash", return_value="same"), \
+                        patch.object(native, "mac_ssl_trusted", return_value=False), \
+                        patch.object(native, "mac_connection_result", return_value=None), \
                         patch.object(native, "wallet_control", side_effect=control):
-                    native.explicit_mac_request(None, process, decision, {}, route)
+                    self.assertEqual(native.explicit_mac_request(None, process, decision, {}, route, Path("leaf.pem")), "pending")
                 self.assertEqual(calls, ["connect", "not-now", "connect", "confirm", expected, "quit-guidance"])
                 process.terminate.assert_not_called()
 
@@ -208,8 +373,12 @@ class NativeQA(unittest.TestCase):
                     if action == "quit-guidance" and completed:
                         decision.completed.set()
                 with patch.object(native, "consent_windows", side_effect=[set(), set(), {b"19"}, {b"20"}]), \
+                        patch.object(native, "require_served_leaf"), \
+                    patch.object(native, "read_hash", return_value="same"), \
+                        patch.object(native, "mac_ssl_trusted", return_value=False), \
+                        patch.object(native, "mac_connection_result", return_value=None), \
                         patch.object(native, "wallet_control", side_effect=control), self.assertRaises(native.CheckFailure):
-                    native.explicit_mac_request(None, process, decision, {}, "system")
+                    native.explicit_mac_request(None, process, decision, {}, "system", Path("leaf.pem"))
 
     def test_signed_checksum_binds_exact_product_filename_and_contents(self):
         with tempfile.TemporaryDirectory() as temp:
