@@ -4770,11 +4770,13 @@ dependencies = [
 name = "user-wallet"
 version = "0.9.11"
 dependencies = [
+ "core-foundation 0.10.1",
  "dashmap",
  "hyper 0.14.32",
  "image",
  "libc",
  "objc",
+ "pem",
  "rcgen",
  "reqwest 0.11.27",
  "rustls 0.21.12",

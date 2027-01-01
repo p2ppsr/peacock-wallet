@@ -7,6 +7,7 @@ import {
   Container,
   IconButton,
   InputAdornment,
+  Link,
   Paper,
   Stack,
   TextField,
@@ -26,6 +27,8 @@ import { PrivateKey, Utils } from '@bsv/sdk'
 import { Mnemonic } from '@bsv/sdk/compat'
 import { PrivilegedKeyManager } from '@bsv/wallet-toolbox-client'
 import AppLogo from '../../components/AppLogo'
+import { PEACOCK_PRIVACY_POLICY_URL } from '../../components/PrivacyDiagnosticsSettings'
+import { openUrl } from '../../utils/openUrl'
 import NetworkEnvironmentSelector from '../../components/NetworkEnvironmentSelector'
 import PageLoading from '../../components/PageLoading'
 import { UserContext } from '../../UserContext'
@@ -340,6 +343,12 @@ const Greeter = () => {
               ? 'TerraTestNet active · Network options'
               : 'Advanced options'}
           </Button>
+
+          <Link href={PEACOCK_PRIVACY_POLICY_URL} target="_blank" rel="noopener noreferrer"
+            onClick={event => { event.preventDefault(); void openUrl(PEACOCK_PRIVACY_POLICY_URL) }}
+            sx={{ alignSelf: 'center', minHeight: 44, display: 'inline-flex', alignItems: 'center' }}>
+            Privacy information
+          </Link>
 
           <Collapse in={advancedOptionsOpen} unmountOnExit>
             <Box

@@ -92,6 +92,7 @@ describe('resolveWalletEnvironment', () => {
     storage.setItem('mnemonic12', 'legacy-mainnet-mnemonic')
     storage.setItem('userTheme', 'dark')
     storage.setItem('user-wallet:diagnostics-enabled:v1', 'false')
+    storage.setItem('user-wallet:diagnostics-informed-consent:v2', 'true')
     storage.setItem('user-wallet:diagnostics-anonymous-id:v1', 'install-id')
     storage.setItem('uw_first_login_done_v1:profile', '1')
     storage.setItem('uw_region_currency_prompted_v1:profile', '1')
@@ -122,6 +123,7 @@ describe('resolveWalletEnvironment', () => {
     expect(storage.getItem('mnemonic12')).toBe('legacy-mainnet-mnemonic')
     expect(storage.getItem('userTheme')).toBe('dark')
     expect(storage.getItem('user-wallet:diagnostics-enabled:v1')).toBe('false')
+    expect(storage.getItem('user-wallet:diagnostics-informed-consent:v2')).toBe('true')
     expect(storage.getItem('user-wallet:diagnostics-anonymous-id:v1')).toBe('install-id')
     expect(storage.getItem('uw_first_login_done_v1:profile')).toBeNull()
     expect(storage.getItem('uw_region_currency_prompted_v1:profile')).toBeNull()
@@ -151,6 +153,7 @@ describe('logout session cleanup', () => {
       WALLET_ENVIRONMENT_STORAGE_KEY,
       'uw_region_currency_prompted_v1:profile',
       'uw_first_login_done_v1:profile',
+      'user-wallet:diagnostics-informed-consent:v2',
       walletEnvironmentStorageKey('snap', other),
       walletEnvironmentStorageKey('primaryKeyHex', other),
     ]

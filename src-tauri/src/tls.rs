@@ -91,13 +91,13 @@ fn generate_certificate(paths: &CertPaths) -> Result<(), String> {
     let cert = Certificate::from_params(params)
         .map_err(|e| format!("failed to build certificate params: {e}"))?;
 
-    let cert_pem = cert
-        .serialize_pem()
-        .map_err(|e| format!("failed to serialize certificate pem: {e}"))?;
-    let key_pem = cert.serialize_private_key_pem();
+    // ECDSA certificate serialization signs again each time. Encode the one
+    // certificate into both formats so every platform trusts the served leaf.
     let cert_der = cert
         .serialize_der()
         .map_err(|e| format!("failed to serialize certificate der: {e}"))?;
+    let cert_pem = pem::encode(&pem::Pem::new("CERTIFICATE", cert_der.clone()));
+    let key_pem = cert.serialize_private_key_pem();
 
     fs::write(&paths.cert_path, cert_pem)
         .map_err(|e| format!("failed to write certificate: {e}"))?;
@@ -149,7 +149,51 @@ fn load_rustls_config(paths: &CertPaths) -> Result<(Arc<ServerConfig>, Vec<u8>),
         .with_single_cert(cert_chain, key)
         .map_err(|e| format!("failed to build rustls config: {e}"))?;
 
-    Ok((Arc::new(config), served_certificate))
+    let config = Arc::new(config);
+    validate_serving_pair(config.clone(), &served_certificate)?;
+
+    // Repair the public export on existing installations without rotating the
+    // certificate or private key. Validate the serving pair before repair.
+    if fs::read(&paths.cert_der_path).ok().as_deref() != Some(served_certificate.as_slice()) {
+        fs::write(&paths.cert_der_path, &served_certificate)
+            .map_err(|e| format!("failed to repair certificate der: {e}"))?;
+    }
+
+    Ok((config, served_certificate))
+}
+
+/// Use the installed TLS implementation to verify this local serving pair. No
+/// sockets, trust-store writes or external services are involved. A successful
+/// constructor alone does not match certificates and keys in rustls 0.21.
+fn validate_serving_pair(config: Arc<ServerConfig>, certificate: &[u8]) -> Result<(), String> {
+    use rustls::{ClientConfig, ClientConnection, RootCertStore, ServerConnection, ServerName};
+    let check = || -> Result<(), Box<dyn std::error::Error>> {
+        let mut roots = RootCertStore::empty();
+        roots.add(&RustlsCertificate(certificate.to_vec()))?;
+        let client_config = ClientConfig::builder()
+            .with_safe_defaults()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let mut client =
+            ClientConnection::new(Arc::new(client_config), ServerName::try_from("localhost")?)?;
+        let mut server = ServerConnection::new(config)?;
+        let mut hello = Vec::new();
+        client.write_tls(&mut hello)?;
+        server.read_tls(&mut hello.as_slice())?;
+        server.process_new_packets()?;
+        let mut reply = Vec::new();
+        server.write_tls(&mut reply)?;
+        client.read_tls(&mut reply.as_slice())?;
+        client.process_new_packets()?;
+        if client.is_handshaking()
+            || client.peer_certificates().and_then(|chain| chain.first())
+                != Some(&RustlsCertificate(certificate.to_vec()))
+        {
+            return Err("The local TLS handshake did not verify the served certificate".into());
+        }
+        Ok(())
+    };
+    check().map_err(|_| "The local HTTPS certificate and private key could not be verified. Existing files were kept.".to_string())
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -295,6 +339,102 @@ mod tests {
     use super::*;
     use rustls::{ClientConfig, ClientConnection, RootCertStore, ServerConnection, ServerName};
     use std::{sync::mpsc, thread, time::Duration};
+
+    fn temporary_certificate_paths(root: &std::path::Path) -> CertPaths {
+        CertPaths {
+            cert_path: root.join(CERT_FILE),
+            key_path: root.join(KEY_FILE),
+            cert_der_path: root.join(CERT_DER_FILE),
+        }
+    }
+
+    #[test]
+    fn generated_der_sidecar_is_exactly_the_served_pem_leaf() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = temporary_certificate_paths(temp.path());
+        generate_certificate(&paths).unwrap();
+        let mut pem = BufReader::new(fs::File::open(&paths.cert_path).unwrap());
+        let served = rustls_pemfile::certs(&mut pem).unwrap().remove(0);
+        assert_eq!(
+            fs::read(&paths.cert_der_path).unwrap(),
+            served,
+            "Generation must match before the loader can repair an old sidecar"
+        );
+        let (_, loaded) = load_rustls_config(&paths).unwrap();
+        assert_eq!(loaded, served);
+    }
+
+    #[test]
+    fn persisted_der_repair_preserves_the_certificate_and_private_key() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = temporary_certificate_paths(temp.path());
+        generate_certificate(&paths).unwrap();
+        let pem = fs::read(&paths.cert_path).unwrap();
+        let key = fs::read(&paths.key_path).unwrap();
+        fs::write(&paths.cert_der_path, b"old unrelated public certificate").unwrap();
+        let (_, served) = load_rustls_config(&paths).unwrap();
+        assert_eq!(
+            fs::read(&paths.cert_der_path).unwrap(),
+            served,
+            "Repair only the public sidecar from the certificate actually served"
+        );
+        assert_eq!(fs::read(&paths.cert_path).unwrap(), pem);
+        assert_eq!(fs::read(&paths.key_path).unwrap(), key);
+        fs::remove_file(&paths.cert_der_path).unwrap();
+        let (_, served_again) = load_rustls_config(&paths).unwrap();
+        assert_eq!(fs::read(&paths.cert_der_path).unwrap(), served_again);
+        assert_eq!(served, served_again);
+        assert_eq!(fs::read(&paths.cert_path).unwrap(), pem);
+        assert_eq!(fs::read(&paths.key_path).unwrap(), key);
+    }
+
+    #[test]
+    fn invalid_serving_certificate_does_not_repair_a_public_export() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = temporary_certificate_paths(temp.path());
+        generate_certificate(&paths).unwrap();
+        fs::write(&paths.cert_path, b"invalid certificate").unwrap();
+        let sidecar = b"retained public export";
+        fs::write(&paths.cert_der_path, sidecar).unwrap();
+        let key = fs::read(&paths.key_path).unwrap();
+        assert!(load_rustls_config(&paths).is_err());
+        assert_eq!(fs::read(&paths.cert_der_path).unwrap(), sidecar);
+        assert_eq!(fs::read(&paths.key_path).unwrap(), key);
+    }
+
+    #[test]
+    fn mismatched_valid_key_does_not_repair_the_public_export() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = temporary_certificate_paths(temp.path());
+        generate_certificate(&paths).unwrap();
+        let pem = fs::read(&paths.cert_path).unwrap();
+        let other_key = KeyPair::generate(&rcgen::PKCS_ECDSA_P256_SHA256)
+            .unwrap()
+            .serialize_pem();
+        fs::write(&paths.key_path, other_key.as_bytes()).unwrap();
+        let sidecar = b"preserve this public export on invalid pair";
+        fs::write(&paths.cert_der_path, sidecar).unwrap();
+        assert!(load_rustls_config(&paths).is_err());
+        assert_eq!(fs::read(&paths.cert_der_path).unwrap(), sidecar);
+        assert_eq!(fs::read(&paths.cert_path).unwrap(), pem);
+        assert_eq!(fs::read(&paths.key_path).unwrap(), other_key.as_bytes());
+    }
+
+    #[test]
+    fn invalid_der_inside_pem_does_not_repair_the_public_export() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = temporary_certificate_paths(temp.path());
+        generate_certificate(&paths).unwrap();
+        let invalid = pem::encode(&pem::Pem::new("CERTIFICATE", b"invalid DER".to_vec()));
+        fs::write(&paths.cert_path, &invalid).unwrap();
+        let key = fs::read(&paths.key_path).unwrap();
+        let sidecar = b"preserve previous public export";
+        fs::write(&paths.cert_der_path, sidecar).unwrap();
+        assert!(load_rustls_config(&paths).is_err());
+        assert_eq!(fs::read(&paths.cert_der_path).unwrap(), sidecar);
+        assert_eq!(fs::read(&paths.cert_path).unwrap(), invalid.as_bytes());
+        assert_eq!(fs::read(&paths.key_path).unwrap(), key);
+    }
 
     #[test]
     fn localhost_https_requires_trust_in_the_certificate_sent_for_consent() {

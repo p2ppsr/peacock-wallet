@@ -46,6 +46,7 @@ const LEGACY_MAINNET_UNLOCK_KEYS = new Set(['snap', 'primaryKeyHex', 'mnemonic12
 const NETWORK_INDEPENDENT_STORAGE_KEYS = new Set([
   'userTheme',
   'user-wallet:diagnostics-enabled:v1',
+  'user-wallet:diagnostics-informed-consent:v2',
   'user-wallet:diagnostics-anonymous-id:v1',
 ])
 
@@ -212,6 +213,8 @@ export function clearWalletSessionStorage(
       isSavedPaymentStorageKey(key) ||
       isReceiptAttemptStorageKey(key) ||
       key === WALLET_ENVIRONMENT_STORAGE_KEY ||
+      // Diagnostics consent is a device preference, not an account session.
+      key === 'user-wallet:diagnostics-informed-consent:v2' ||
       key.startsWith('uw_region_currency_prompted_v1:') ||
       key.startsWith('uw_first_login_done_v1:') ||
       belongsToAnotherEnvironment || isLegacyMainnetUnlock

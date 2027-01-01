@@ -1,13 +1,15 @@
 import packageJson from '../package.json'
 import type { TelemetryConfig, TelemetryEvent } from '@bsv/sdk'
 
-export const DIAGNOSTICS_ENABLED_STORAGE_KEY = 'user-wallet:diagnostics-enabled:v1'
+// Versioned consent: the old default-on setting is not an informed opt-in.
+export const DIAGNOSTICS_ENABLED_STORAGE_KEY = 'user-wallet:diagnostics-informed-consent:v2'
 export const DIAGNOSTICS_PREFERENCE_EVENT = 'metanet-diagnostics-preference-changed'
 
 const USERCOM_SIGNALS_ENDPOINT = 'https://usercom.babbage.systems/signals'
 const USERCOM_SOURCE = 'user-wallet'
 const ANONYMOUS_ID_STORAGE_KEY = 'user-wallet:diagnostics-anonymous-id:v1'
-const QUEUE_STORAGE_KEY = 'user-wallet:diagnostics-queue:v1'
+const QUEUE_STORAGE_KEY = 'user-wallet:diagnostics-queue:v2'
+const LEGACY_QUEUE_STORAGE_KEY = 'user-wallet:diagnostics-queue:v1'
 const MAX_QUEUE_SIZE = 80
 const MAX_BATCH_SIZE = 20
 const FLUSH_DELAY_MS = 750
@@ -42,6 +44,8 @@ type NativeCrashReport = {
 
 const SENSITIVE_KEY = /(account|address|beef|certificate|cipher|credential|email|header|identity|key|mnemonic|password|payload|phone|private|proof|publickey|raw|recovery|request|response|secret|seed|serial|signature|token|transaction|txid|wallet)/i
 const sessionId = createId('session')
+let diagnosticsDisabledForSession = false
+let preferenceGeneration = 0
 let queue: UsercomSignal[] = loadQueue()
 let flushTimer: ReturnType<typeof setTimeout> | undefined
 let flushInFlight = false
@@ -87,6 +91,12 @@ function getAnonymousId(): string {
 function loadQueue(): UsercomSignal[] {
   const store = storage()
   try {
+    store?.removeItem(LEGACY_QUEUE_STORAGE_KEY)
+    if (!getDiagnosticsEnabled()) {
+      store?.removeItem(QUEUE_STORAGE_KEY)
+      store?.removeItem(ANONYMOUS_ID_STORAGE_KEY)
+      return []
+    }
     const parsed = JSON.parse(store?.getItem(QUEUE_STORAGE_KEY) || '[]')
     return Array.isArray(parsed) ? parsed.slice(-MAX_QUEUE_SIZE) : []
   } catch {
@@ -105,23 +115,39 @@ function persistQueue(): void {
 }
 
 export function getDiagnosticsEnabled(): boolean {
+  if (diagnosticsDisabledForSession) return false
   try {
-    return storage()?.getItem(DIAGNOSTICS_ENABLED_STORAGE_KEY) !== 'false'
+    return storage()?.getItem(DIAGNOSTICS_ENABLED_STORAGE_KEY) === 'true'
   } catch {
-    return true
+    return false
   }
 }
 
-export function setDiagnosticsEnabled(enabled: boolean): void {
+export function setDiagnosticsEnabled(enabled: boolean): boolean {
+  // Read consent on every use, so removing it in another window also stops
+  // reporting. A failed write cannot override this session's explicit opt-out.
+  diagnosticsDisabledForSession = true
+  preferenceGeneration += 1
+  const store = storage()
+  let persisted = false
   try {
-    storage()?.setItem(DIAGNOSTICS_ENABLED_STORAGE_KEY, String(enabled))
+    if (!store) throw new Error('Preference storage unavailable')
+    store.setItem(DIAGNOSTICS_ENABLED_STORAGE_KEY, String(enabled))
+    persisted = store.getItem(DIAGNOSTICS_ENABLED_STORAGE_KEY) === String(enabled)
   } catch {
-    // Keep the in-memory preference notification working if storage is unavailable.
+    if (!enabled) {
+      try {
+        store?.removeItem(DIAGNOSTICS_ENABLED_STORAGE_KEY)
+        persisted = Boolean(store) && store?.getItem(DIAGNOSTICS_ENABLED_STORAGE_KEY) !== 'true'
+      } catch { /* Keep this session opted out even when persistence fails. */ }
+    }
   }
-
-  if (!enabled) {
+  diagnosticsDisabledForSession = !(enabled && persisted)
+  const accepted = getDiagnosticsEnabled()
+  if (!accepted) {
     queue = []
     persistQueue()
+    try { store?.removeItem(ANONYMOUS_ID_STORAGE_KEY) } catch { /* Best effort. */ }
     activeRequest?.abort()
     activeRequest = undefined
     if (flushTimer) clearTimeout(flushTimer)
@@ -134,8 +160,12 @@ export function setDiagnosticsEnabled(enabled: boolean): void {
   }
 
   if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent(DIAGNOSTICS_PREFERENCE_EVENT, { detail: { enabled } }))
+    window.dispatchEvent(new CustomEvent(DIAGNOSTICS_PREFERENCE_EVENT, { detail: { enabled: accepted } }))
   }
+  if (!enabled && !persisted) {
+    throw new Error('Automatic diagnostics are off for this session, but this device could not save your choice. Check the setting after reopening.')
+  }
+  return accepted
 }
 
 function cleanTag(value: string): string {
@@ -311,8 +341,8 @@ export function walletTelemetryDiagnosticContext(
 }
 
 /**
- * Adapts TS Stack's privacy-bounded wallet telemetry to Peacock's anonymous
- * diagnostics pipeline. The diagnostics preference remains authoritative.
+ * Adapts TS Stack's privacy-bounded wallet telemetry to Peacock's optional
+ * diagnostics pipeline. The explicit diagnostics preference remains authoritative.
  */
 export function createWalletTelemetryConfig(): TelemetryConfig {
   return {
@@ -387,6 +417,7 @@ export function reportDiagnosticError(
 export async function flushDiagnostics(): Promise<void> {
   if (!getDiagnosticsEnabled() || flushInFlight || queue.length === 0) return
   flushInFlight = true
+  const generation = preferenceGeneration
   const batch = queue.splice(0, MAX_BATCH_SIZE)
   persistQueue()
   const controller = new AbortController()
@@ -397,13 +428,15 @@ export async function flushDiagnostics(): Promise<void> {
     const response = await fetch(USERCOM_SIGNALS_ENDPOINT, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      credentials: 'omit',
+      referrerPolicy: 'no-referrer',
       body: JSON.stringify({ events: batch }),
       keepalive: true,
       signal: controller.signal
     })
     if (!response.ok) throw new Error(`Usercom returned HTTP ${response.status}`)
   } catch {
-    if (getDiagnosticsEnabled()) {
+    if (getDiagnosticsEnabled() && generation === preferenceGeneration) {
       queue = [...batch, ...queue].slice(-MAX_QUEUE_SIZE)
       persistQueue()
     }
@@ -416,10 +449,13 @@ export async function flushDiagnostics(): Promise<void> {
 }
 
 async function reportPendingNativeCrash(): Promise<void> {
+  if (!getDiagnosticsEnabled()) return
+  const generation = preferenceGeneration
   try {
     const { invoke } = await import('@tauri-apps/api/core')
+    if (!getDiagnosticsEnabled() || generation !== preferenceGeneration) return
     const crash = await invoke<NativeCrashReport | null>('take_pending_crash_report')
-    if (!crash || !getDiagnosticsEnabled()) return
+    if (!crash || !getDiagnosticsEnabled() || generation !== preferenceGeneration) return
     reportDiagnosticEvent('app.native_crash_detected', {
       surface: 'native-runtime',
       severity: 'fatal',
@@ -443,6 +479,20 @@ export function initializeDiagnostics(): void {
     reportDiagnosticError('app.unhandled_rejection', event.reason, {
       surface: 'window'
     })
+  })
+  window.addEventListener('storage', event => {
+    if (event.key !== null && event.key !== DIAGNOSTICS_ENABLED_STORAGE_KEY) return
+    // The event is the revocation witness even if another window has
+    // already opted in again before this queued event is delivered.
+    if (event.key === DIAGNOSTICS_ENABLED_STORAGE_KEY && event.newValue === 'true') return
+    preferenceGeneration += 1
+    queue = []
+    persistQueue()
+    try { storage()?.removeItem(ANONYMOUS_ID_STORAGE_KEY) } catch { /* Best effort. */ }
+    activeRequest?.abort()
+    activeRequest = undefined
+    if (flushTimer) clearTimeout(flushTimer)
+    flushTimer = undefined
   })
   window.addEventListener('online', () => scheduleFlush(0))
 
