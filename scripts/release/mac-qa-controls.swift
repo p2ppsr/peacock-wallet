@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import CoreGraphics
+import Security
 
 enum WitnessError: Int32, Error {
     case unavailable = 1, timeout, press
@@ -102,7 +103,7 @@ func menuAction(_ app: AXUIElement, action: String) throws {
 
 func walletConfirmation(_ app: AXUIElement, proceed: Bool) throws {
     _ = try waitFor(app, "Connect browser apps securely", failure: .confirmationTitle)
-    _ = try waitFor(app, "Some browser apps use HTTPS to reach this wallet on your Mac. Continue to let macOS ask an administrator to trust the wallet’s local certificate.", failure: .confirmationExplanation)
+    _ = try waitFor(app, "Some browser apps use HTTPS to reach this wallet on your Mac. Continue to let macOS trust this wallet’s local connection for your user account. Existing certificate restrictions will be kept.", failure: .confirmationExplanation)
     let later = try waitFor(app, "Not now", roles: ["AXButton"], failure: .laterButton)
     let confirm = try waitFor(app, "Continue", roles: ["AXButton"], failure: .continueButton)
     try press(proceed ? confirm : later, failure: .confirmationChoice)
@@ -113,6 +114,53 @@ func walletConfirmation(_ app: AXUIElement, proceed: Bool) throws {
             Thread.sleep(forTimeInterval: 0.1)
         }
     }
+}
+
+// Codes are consumed by native-qa.py. Never report certificate or window content.
+func classifyTrust(_ trusted: Bool, _ result: SecTrustResultType) -> Int32 {
+    switch (trusted, result) {
+    case (true, .proceed), (true, .unspecified): return 0
+    case (false, .deny), (false, .recoverableTrustFailure), (false, .fatalTrustFailure): return 61
+    default: return 62
+    }
+}
+
+func evaluateLocalSsl(_ path: String) -> Int32 {
+    guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+          let certificate = SecCertificateCreateWithData(nil, data as CFData),
+          let policy = Optional(SecPolicyCreateSSL(true, "localhost" as CFString)) else { return 62 }
+    var trust: SecTrust?
+    guard SecTrustCreateWithCertificates(certificate, policy, &trust) == errSecSuccess,
+          let trust = trust,
+          SecTrustSetNetworkFetchAllowed(trust, false) == errSecSuccess else { return 62 }
+    var error: CFError?
+    let trusted = SecTrustEvaluateWithError(trust, &error)
+    var result = SecTrustResultType.invalid
+    guard SecTrustGetTrustResult(trust, &result) == errSecSuccess else { return 62 }
+    return classifyTrust(trusted, result)
+}
+
+func connectionResult(_ app: AXUIElement, dismiss: Bool = false) throws -> Int32 {
+    let messages: [(String, Int32)] = [
+        ("Secure browser access is enabled for your user account. Reopen your browser if it still cannot connect.", 0),
+        ("Secure browser access was not enabled. You can keep using the wallet and try again from its menu.", 63),
+        ("This certificate already has a macOS trust setting. You can review it in Keychain Access.", 64)
+    ]
+    let deadline = Date().addingTimeInterval(2)
+    repeat {
+        // AppKit may publish the title before the alert's text and button.
+        // Require the complete result in the same wallet-owned window.
+        let windows = attribute(app, kAXWindowsAttribute as CFString) as? [AXUIElement] ?? []
+        guard let window = windows.first(where: { locate($0, label: "Secure browser access") != nil })
+        else { return 60 }
+        if let result = messages.first(where: { locate(window, label: $0.0) != nil }),
+           let button = locate(window, label: "OK", roles: ["AXButton"]) {
+            if dismiss { try press(button) }
+            return result.1
+        }
+        Thread.sleep(forTimeInterval: 0.1)
+    } while Date() < deadline
+    return 65
 }
 
 // On a clean hosted login, retain only the IDs of visible system authorization windows.
@@ -128,6 +176,19 @@ func consentWindows() -> Set<UInt32> {
 }
 
 do {
+    if CommandLine.arguments.count == 2 && CommandLine.arguments[1] == "trust-classifier-test" {
+        for result: SecTrustResultType in [.invalid, .proceed, .deny, .unspecified,
+                                          .recoverableTrustFailure, .fatalTrustFailure, .otherError] {
+            let expectedTrue: Int32 = [.proceed, .unspecified].contains(result) ? 0 : 62
+            let expectedFalse: Int32 = [.deny, .recoverableTrustFailure, .fatalTrustFailure].contains(result) ? 61 : 62
+            guard classifyTrust(true, result) == expectedTrue,
+                  classifyTrust(false, result) == expectedFalse else { exit(62) }
+        }
+        exit(0)
+    }
+    if CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "ssl-trust" {
+        exit(evaluateLocalSsl(CommandLine.arguments[2]))
+    }
     if CommandLine.arguments == [CommandLine.arguments[0], "consent-windows"] {
         for number in consentWindows().sorted() { print(number) }
         exit(0)
@@ -149,6 +210,10 @@ do {
     case "confirm", "not-now":
         try walletConfirmation(app, proceed: CommandLine.arguments[1] == "confirm")
         exit(0)
+    case "connection-result":
+        exit(try connectionResult(app))
+    case "dismiss-result":
+        exit(try connectionResult(app, dismiss: true))
     case "quit-guidance":
         _ = try waitFor(app, "Quitting Peacock Wallet", failure: .quitTitle)
         _ = try waitFor(app, "Finish or cancel the macOS authorization. The wallet will quit when you’re done.", failure: .quitExplanation)
