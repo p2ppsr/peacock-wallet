@@ -10,6 +10,7 @@ import { SecurityLevel } from '@bsv/sdk'
 import { getRegistryClient } from '../../utils/clientFactories'
 import Img from '../UhrpImg'
 import PlaceholderAvatar from '../PlaceholderAvatar'
+import { permissionFeature } from '../../utils/actionLabelPermission'
 
 interface ProtoChipProps {
   securityLevel: number
@@ -45,6 +46,7 @@ const ProtoChip = ({
   layout = 'default'
 }: ProtoChipProps) => {
   const theme = useTheme()
+  const feature = permissionFeature(securityLevel, protocolID)
   const navigate = useNavigate()
 
   const navToProtocolDocumentation = (e: MouseEvent<HTMLDivElement>) => {
@@ -85,7 +87,7 @@ const ProtoChip = ({
   )
 
   useEffect(() => {
-    if (!registrant || !settings?.trustSettings) {
+    if (feature || !registrant || !settings?.trustSettings) {
       return undefined
     }
 
@@ -159,7 +161,7 @@ const ProtoChip = ({
     return () => {
       cancelled = true
     }
-  }, [protocolID, securityLevel, registrant, settings?.trustSettings])
+  }, [protocolID, securityLevel, registrant, settings?.trustSettings, feature?.kind])
 
   useEffect(() => {
     if (typeof protocolID === 'string') {
@@ -234,7 +236,7 @@ const ProtoChip = ({
             textOverflow: 'ellipsis',
             whiteSpace: 'nowrap'
           }}>
-            {protocolName || protocolID}
+            {feature?.title ?? (protocolName || protocolID)}
           </span>
           <span style={{
             ...theme.templates?.chipLabelSubtitle,
@@ -244,10 +246,11 @@ const ProtoChip = ({
             textOverflow: 'ellipsis',
             whiteSpace: 'nowrap'
           }}>
-            {protocolID}
+            {feature?.feature ?? protocolID}
           </span>
         </div>
       }
+      title={feature ? `${feature.title}: ${feature.feature}` : undefined}
       onClick={navToProtocolDocumentation}
       onDelete={canRevoke ? onCloseClick : undefined}
       deleteIcon={canRevoke ? <CloseIcon /> : undefined}
@@ -291,7 +294,7 @@ const ProtoChip = ({
       </Stack>
 
       <Typography variant="body2" color="textSecondary">
-        {description || 'Protocol description not found.'}
+        {feature?.description ?? (description || 'Protocol description not found.')}
       </Typography>
 
       {(counterparty && securityLevel > 1) && (

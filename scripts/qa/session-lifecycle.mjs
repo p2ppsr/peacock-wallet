@@ -32,7 +32,7 @@ export async function runSessionLifecycleQA(interruptPrimaryChange = false) {
   };
 
   let current,bridge,bridgeBindings=0,disposed=0;
-  let mountedStorage;const openedStores=new Set();
+  let mountedStorage,finishModuleConsent;const originalFetch=globalThis.fetch;const openedStores=new Set();
   const sessionCapture=[];
   function Probe(){const value=useContext(WalletContext);current=value;useEffect(()=>{value.setRecoveryKeySaver(()=>async()=>true);},[]);return h('p',null,value.managers?.walletManager?.authenticated?'Authenticated':'Starting');}
   const ready=async(wallet,inspector)=>{bridge={wallet,inspector};bridgeBindings++;sessionCapture.push(inspector.walletSessions);return()=>{disposed++;};};
@@ -75,6 +75,42 @@ export async function runSessionLifecycleQA(interruptPrimaryChange = false) {
     await new Promise(resolve=>setTimeout(resolve,100));
     check(current.managers.permissionsManager===initial&&manager.underlying===initial,'Same-profile manager-state rerenders preserve the SDK permission layer');
     check((await current.managers.permissionsManager.getPublicKey({identityKey:true},current.adminOriginator)).publicKey===identity,'Existing SDK calls continue after a same-profile rerender');
+    // Exercise Ask each time through the actual provider adapter, not a bare
+    // PM: its existing cooldown suppresses the second grouped broker visit.
+    const feature=[2,'p ecpm lifecycle board'];
+    globalThis.fetch=async input=>{
+      if(String(input)==='http://localhost/manifest.json')return Response.json({metanet:{groupPermissions:{protocolPermissions:[
+        {protocolID:feature,counterparty:'self',description:'Mask board data'},
+        {protocolID:[2,'lifecycle transcript'],counterparty:'self',description:'Sign board data'}
+      ]}}});
+      return originalFetch(input);
+    };
+    const access=initial.getPublicKey({protocolID:[2,`p ecpm apply ${identity} lifecycle board`],keyID:'board',counterparty:'self'},'localhost:4242');
+    const accessOutcome=access.then(value=>({value}),error=>({error}));
+    await wait(()=>current.groupPermissionRequests.length===1,'An actual ECPM request opens its grouped permission review');
+    const groupedRequest=current.groupPermissionRequests[0];
+    check(groupedRequest.permissions.protocolPermissions.some(item=>item.protocolID[1]===feature[1]),'Grouped ECPM review names the canonical feature rather than a payload');
+    await initial.dismissGroupedPermission(groupedRequest.requestID);
+    current.advanceGroupQueue(groupedRequest.requestID);
+    await wait(()=>current.protocolRequests.length===1,'Ask each time reaches the individual request without requiring saved access');
+    check(current.groupPermissionRequests.length===0,'The existing provider cooldown prevents the second grouped broker from reopening its prompt');
+    const individual=current.protocolRequests[0];
+    check(individual.moduleDetails?.scheme==='ecpm'&&individual.protocolID===feature[1],'The individual review preserves ECPM feature metadata');
+    await initial.grantPermission({requestID:individual.requestID,ephemeral:true});
+    current.advanceProtocolQueue();
+    const accessResult=await accessOutcome;
+    check(!!accessResult.value?.publicKey&&!accessResult.error,'Allow once completes the original ECPM request through the published permission manager');
+    globalThis.fetch=originalFetch;
+    // The module can return a key result without entering a raw wallet method.
+    // Its own generation must therefore expire while ordinary consent waits.
+    const originalEnsure=initial.ensureProtocolPermission.bind(initial);
+    let moduleConsentEntered;
+    const moduleConsentStarted=new Promise(resolve=>{moduleConsentEntered=resolve;});
+    const moduleConsent=new Promise(resolve=>{finishModuleConsent=resolve;});
+    initial.ensureProtocolPermission=async()=>{moduleConsentEntered();await moduleConsent;return true;};
+    const modulePending=initial.getPublicKey({protocolID:[2,`p ecpm apply ${identity} profile feature`],keyID:'profile feature',counterparty:'self'},'lifecycle.example');
+    const moduleOutcome=modulePending.then(()=>({published:true}),error=>({published:false,error:error.message}));
+    await moduleConsentStarted;
     if (interruptPrimaryChange) {
       // An on-disk handoff journal retires the access queue before a later
       // provider failure. No actual provider or payment is needed for this fault.
@@ -103,6 +139,10 @@ export async function runSessionLifecycleQA(interruptPrimaryChange = false) {
       check(current.managers.permissionsManager !== initial && reopened.underlying === current.managers.permissionsManager, 'Reopen installs a fresh permission manager without reviving the retired one');
       mountedStorage = current.managers.storageManager.getActive();openedStores.add(mountedStorage);
     } else await current.logout();
+    finishModuleConsent();
+    const moduleResult=await moduleOutcome;
+    check(!moduleResult.published&&moduleResult.error?.includes('wallet session changed'),'Logout refuses an ECPM result whose permission approval resumed in an older wallet generation');
+    initial.ensureProtocolPermission=originalEnsure;
     let rejected=false;try{await bound.getNetwork({},'lifecycle.example');}catch(error){rejected=error.code==='WALLET_SESSION_CHANGED';}
     check(rejected,'Logout invalidates the former bound session without weakening its raw guard');
     let legacyRejected=false;try{await manager.getNetwork({});}catch{legacyRejected=true;}
@@ -110,7 +150,7 @@ export async function runSessionLifecycleQA(interruptPrimaryChange = false) {
     return{passed:checks.length,checks,bridgeBindings,disposed,registryInstances:new Set(sessionCapture).size,databaseCleanup};
   }catch(error){primaryFailure=Error(error.message+'; checks='+checks.join(' | ')+'; state='+JSON.stringify({authenticated:current?.managers.walletManager?.authenticated,pm:!!current?.managers.permissionsManager,profile:current?.activeProfile,error:current?.walletStartupError,bridge:!!bridge,registry:!!bridge?.inspector?.walletSessions}));throw primaryFailure;}
   finally{
-    disposing=true;
+    disposing=true;finishModuleConsent?.();globalThis.fetch=originalFetch;
     try {
       root.unmount();host.remove();
       for(const store of openedStores)await store?.destroy?.();

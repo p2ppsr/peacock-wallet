@@ -21,6 +21,7 @@ import AppLogo from '../../../components/AppLogo';
 import { selectMostTrusted } from '../../../utils/selectMostTrusted';
 import { DEFAULT_APP_ICON } from '../../../constants/popularApps';
 import { getRegistryClient } from '../../../utils/clientFactories';
+import { permissionFeature } from '../../../utils/actionLabelPermission';
 import { openUrl } from '../../../utils/openUrl';
 
 type ProtocolDetails = {
@@ -38,6 +39,7 @@ const ProtocolAccess = () => {
   const protocolId = decodeURIComponent(encodedProtocolId);
   const securityLevel = Number(decodeURIComponent(encodedSecurityLevel));
   const location = useLocation();
+  const feature = permissionFeature(securityLevel, protocolId);
   const { managers, settings, network } = useContext(WalletContext);
 
   const locationState = location.state as Partial<ProtocolDetails> | undefined;
@@ -65,6 +67,11 @@ const ProtocolAccess = () => {
     let cancelled = false;
 
     const hydrate = async () => {
+      if (feature) {
+        setDetails({ name: feature.title, description: feature.description });
+        setLoading(false);
+        return;
+      }
       if (!registry) return;
 
       setLoading(true);
@@ -103,7 +110,7 @@ const ProtocolAccess = () => {
     return () => {
       cancelled = true;
     };
-  }, [registry, protocolId, securityLevel, settings.trustSettings.trustedCertifiers]);
+  }, [registry, protocolId, securityLevel, settings.trustSettings.trustedCertifiers, feature?.kind]);
 
   const handleCopy = () => {
     navigator.clipboard.writeText(protocolId);
@@ -130,7 +137,7 @@ const ProtocolAccess = () => {
   return (
     <Stack spacing={8} sx={{ p: 2 }}>
       <PageHeader
-        title={details.name}
+        title={feature?.title ?? details.name}
         subheading={
           <Stack spacing={0.5}>
             <Typography variant="caption" color="textSecondary">

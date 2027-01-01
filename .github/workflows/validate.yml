@@ -21,6 +21,7 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm test
+      - run: npm run test:ecpm
       - name: Install focused wallet browser engines
         run: npx --no-install playwright install --with-deps chromium webkit
       - name: Test mounted wallet and receipt recovery with installed packages

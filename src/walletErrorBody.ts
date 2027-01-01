@@ -4,6 +4,11 @@ export function walletErrorBody(error: unknown): Record<string, unknown> {
   if (error instanceof WalletSessionError) {
     return { code: error.code, message: error.message };
   }
+  if (error instanceof WalletError && error.code === 1 && error.message.startsWith('ECPM')) {
+    // HTTPWalletJSON reserves typed envelopes for supported structured errors.
+    // A plain refusal keeps the published client's user-facing message.
+    return { code: 'WALLET_PERMISSION_DENIED', message: error.message };
+  }
   const json = WalletError.unknownToJson(error);
   let body: Record<string, unknown>;
   try {

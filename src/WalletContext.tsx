@@ -1,3 +1,5 @@
+import { EcpmPrompt } from './ecpm/EcpmPrompt'
+import { EcpmSession } from './ecpm/ecpmSession'
 import { WalletStorageIdb } from './walletStorageIdb'
 import { reconnectLocations } from './walletPrimaryChange'
 import { WALLET_ACTIVITY_COMMITTED_EVENT } from './walletBalanceEvents'
@@ -133,6 +135,7 @@ function getPermissionConfigForMode(): Partial<PermissionsManagerConfig> {
   // Advanced mode: Prompt for everything (power user control)
   return {
     differentiatePrivilegedOperations: true,
+    differentiateActionLabelOperations: true,
     seekBasketInsertionPermissions: true,
     seekBasketListingPermissions: true,
     seekBasketRemovalPermissions: true,
@@ -376,6 +379,10 @@ type ProtocolAccessRequest = {
   description?: string
   renewal?: boolean
   type?: PermissionType
+  usageType?: PermissionRequest['usageType']
+  privileged?: PermissionRequest['privileged']
+  moduleDetails?: PermissionRequest['moduleDetails']
+  actionLabel?: PermissionRequest['actionLabel']
 }
 
 type SpendingRequest = {
@@ -407,6 +414,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
   onWalletReady
 }) => {
   const [managers, setManagers] = useState<ManagerState>({});
+  const [ecpmSession] = useState(() => new EcpmSession());
   const walletSessionEpochRef = useRef(0);
   const walletSessionCaptureRef = useRef<WalletSessionCapture>();
   const walletSessionManagerRef = useRef<SimpleWalletManager>();
@@ -429,10 +437,11 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
     };
   }, [captureWalletSession]);
   const invalidateWalletSessions = useCallback(() => {
+    ecpmSession.dispose();
     walletSessionEpochRef.current += 1;
     walletSessionCaptureRef.current = undefined;
     walletSessionsRef.current?.clear();
-  }, []);
+  }, [ecpmSession]);
   useEffect(() => () => invalidateWalletSessions(), [invalidateWalletSessions]);
   const [settings, setSettings] = useState(DEFAULT_SETTINGS);
   const [settingsLoaded, setSettingsLoaded] = useState(false)
@@ -916,7 +925,8 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
       originator,
       reason,
       renewal,
-      protocolID
+      protocolID,
+      usageType, privileged, moduleDetails, actionLabel
     } = args
 
     if (!requestID || !protocolID) {
@@ -944,7 +954,8 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
       originator,
       description: reason,
       renewal,
-      type: permissionType
+      type: permissionType,
+      usageType, privileged, moduleDetails, actionLabel
     }
 
     if (groupPhaseRef.current === 'pending') {
@@ -1440,6 +1451,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
     if (storageProfileChangingRef.current) throw new Error('A wallet profile switch is already in progress')
     invalidateWalletSessions()
     const sessionEpoch = walletSessionEpochRef.current
+    const ecpmGeneration = ecpmSession.getGeneration()
     storageProfileChangingRef.current = true
     if (storageOperationRef.current) {
       storageOperationCancelRequestedRef.current = true
@@ -1620,7 +1632,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
       }
 
       // Setup permissions with advanced configuration
-      const permissionConfig = getPermissionConfigForMode();
+      let ecpmPermissionsManager: WalletPermissionsManager | undefined;
       let sessionActivated = false;
       const sessionNetwork = chain === 'main' ? 'mainnet' : 'testnet';
       // Permission approval may await user input. Recheck at the concrete raw
@@ -1633,7 +1645,10 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
             captured.epoch !== sessionEpoch || captured.identityKey !== keyDeriver.identityKey ||
             captured.network !== sessionNetwork) throw new WalletSessionError();
       });
+      const ecpm = ecpmSession.replace({ keyDeriver: wallet.keyDeriver }, () => ecpmPermissionsManager, ecpmGeneration);
+      const permissionConfig = { ...getPermissionConfigForMode(), permissionModules: { ecpm } };
       const permissionsManager = new WalletPermissionsManager(guardedWallet, adminOriginator, permissionConfig);
+      ecpmPermissionsManager = permissionsManager;
 
       if (protocolPermissionCallback) {
         permissionsManager.bindCallback('onProtocolPermissionRequested', protocolPermissionCallback);
@@ -1803,6 +1818,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
     createWalletStorageProvider,
     refreshStorageProviders,
     invalidateWalletSessions,
+    ecpmSession,
     selectedNetwork,
     selectedStorageUrl,
     adminOriginator,
@@ -3197,6 +3213,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
   return (
     <WalletContext.Provider value={contextValue}>
       {children}
+      <EcpmPrompt session={ecpmSession} onFocusRequested={onFocusRequested} />
       <Dialog
         open={regionCurrencyPromptOpen}
         onClose={denyRegionCurrencySwitch}

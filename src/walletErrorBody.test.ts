@@ -1,4 +1,4 @@
-import { HTTPWalletJSON, WERR_REVIEW_ACTIONS, type ReviewActionResult } from '@bsv/sdk'
+import { HTTPWalletJSON, WalletError, WERR_REVIEW_ACTIONS, type ReviewActionResult } from '@bsv/sdk'
 import { expect, it } from 'vitest'
 import { walletErrorBody } from './walletErrorBody'
 
@@ -20,4 +20,10 @@ it('keeps competing transaction evidence and existing permission hints', () => {
   const review: ReviewActionResult = { txid: '1'.repeat(64), status: 'doubleSpend', competingTxs: ['2'.repeat(64)] }
   expect(walletErrorBody(new WERR_REVIEW_ACTIONS([review], [])).reviewActionResults).toEqual([review])
   expect(walletErrorBody(new Error('seekPermission=false'))).toMatchObject({ retryable: true })
+})
+
+it('preserves a denied module request over the HTTP wallet boundary', async () => {
+  const error = new WalletError('ECPM: user denied permission', 1)
+  const client = new HTTPWalletJSON('example.com', undefined, async () => Response.json(walletErrorBody(error), { status: 400 }))
+  await expect(client.getPublicKey({ identityKey: true })).rejects.toMatchObject({ code: 'WALLET_PERMISSION_DENIED', message: expect.stringContaining(error.message) })
 })

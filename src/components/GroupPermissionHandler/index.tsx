@@ -28,6 +28,7 @@ import BasketChip from '../BasketChip'
 import CounterpartyChip from '../CounterpartyChip'
 import { ExchangeRateContext } from '../AmountDisplay/ExchangeRateContextProvider'
 import type { GroupedPermissions } from '@bsv/wallet-toolbox-client'
+import { permissionFeature } from '../../utils/actionLabelPermission'
 import { guardAmountPaste, exactSats, limitText, limitUnit, reviewLimit, type AmountDraft } from '../../utils/walletAmount'
 
 // Local type definitions for group permissions
@@ -95,6 +96,7 @@ const GroupPermissionHandler = () => {
     if (!protocolPermissions.length) return false
     if (basketAccess.length || certificateAccess.length || spendingAuthorization) return false
     const allLevel2 = protocolPermissions.every(p => (p.protocolID?.[0] ?? 0) === 2)
+    if (protocolPermissions.some(p => permissionFeature(p.protocolID[0], p.protocolID[1])?.kind === 'ecpm' && (!p.counterparty || p.counterparty === 'self'))) return false
     if (!allLevel2) return false
     const cps = new Set(protocolPermissions.map(p => p.counterparty ?? 'self'))
     return cps.size === 1
@@ -161,7 +163,7 @@ const GroupPermissionHandler = () => {
     decisionInProgress.current = true
     setIsGranting(true)
     try {
-      // Grant only the checked items. Unchecked items fall back to individual prompts.
+      // Grant only checked scopes. Other requests keep the existing individual-prompt path.
       const granted: Partial<GroupedPermissions> = {
         protocolPermissions: protocolPermissions.filter(p => checkedProtocolKeys.has(protocolKey(p))) as any,
         basketAccess: basketAccess.filter(b => checkedBasketKeys.has(basketKey(b))) as any,
@@ -306,11 +308,16 @@ const GroupPermissionHandler = () => {
   }
 
   // Show only the access that would be saved, including after customization.
+  const selectedProtocols = protocolPermissions.filter(permission => checkedProtocolKeys.has(protocolKey(permission)))
   const summary = [
-    checkedProtocolKeys.size > 0 && 'Use your wallet identity to sign and encrypt data',
+    ...new Set(selectedProtocols.map(permission => {
+      const feature = permissionFeature(permission.protocolID[0], permission.protocolID[1])
+      return feature ? `${feature.title}: ${feature.feature}` : 'Use your wallet identity to sign and encrypt data'
+    })),
     checkedBasketKeys.size > 0 && 'Store and access data in your wallet',
     checkedCertificateKeys.size > 0 && 'View your identity credentials'
   ].filter((item): item is string => typeof item === 'string')
+  const hasEcpm = selectedProtocols.some(permission => permissionFeature(permission.protocolID[0], permission.protocolID[1])?.kind === 'ecpm')
 
   // Generate app-specific context message
   const getContextMessage = () => {
@@ -373,6 +380,8 @@ const GroupPermissionHandler = () => {
             ))}
           </List>
         )}
+
+        {hasEcpm && <Typography variant="body2" sx={{ mb: 2 }}>Data masking grants no payment permission. Payments require a separate approval or a separately approved spending limit.</Typography>}
 
         {spendingAuthorization && (
           <Box sx={{ mt: 3, p: 2, bgcolor: 'action.hover', borderRadius: 1 }}>
@@ -473,9 +482,9 @@ const GroupPermissionHandler = () => {
                           {x.protocolID?.[0] === 2 && x.counterparty && (
                             <CounterpartyChip counterparty={x.counterparty} clickable={false} size={1.0} layout="compact" />
                           )}
-                          {x.description && (
+                          {(permissionFeature(x.protocolID[0], x.protocolID[1])?.description || x.description) && (
                             <Typography variant='caption' color='text.secondary'>
-                              — {x.description}
+                              {permissionFeature(x.protocolID[0], x.protocolID[1])?.description || x.description}
                             </Typography>
                           )}
                         </Box>

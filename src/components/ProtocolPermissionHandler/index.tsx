@@ -12,6 +12,7 @@ import ShoppingBasketIcon from '@mui/icons-material/ShoppingBasket'
 import { InfoRow, PermissionHeader, RequestCard, Surface } from '../permissions/PermissionScaffold'
 import { getRegistryClient } from '../../utils/clientFactories'
 import CounterpartyChip from '../CounterpartyChip'
+import { permissionFeature } from '../../utils/actionLabelPermission'
 
 // Permission type documents
 const permissionTypeDocs = {
@@ -77,11 +78,14 @@ const ProtocolPermissionHandler = () => {
   const protocolSecurity = Array.isArray(currentPerm?.protocolSecurityLevel)
     ? currentPerm.protocolSecurityLevel[0]
     : currentPerm?.protocolSecurityLevel
+  const feature = permissionFeature(Number(protocolSecurity), protocolLabel ?? '')
 
   useEffect(() => {
     let cancelled = false
+    setProtocolName(null)
+    setProtocolDescription(null)
     const fetchProtocolInfo = async () => {
-      if (!registry || !settings?.trustSettings || !protocolLabel || protocolSecurity === undefined || protocolSecurity === null || !currentPerm) {
+      if (feature || !registry || !settings?.trustSettings || !protocolLabel || protocolSecurity === undefined || protocolSecurity === null || !currentPerm) {
         return
       }
       try {
@@ -115,14 +119,14 @@ const ProtocolPermissionHandler = () => {
     return () => {
       cancelled = true
     }
-  }, [registry, settings?.trustSettings, protocolLabel, protocolSecurity])
+  }, [registry, settings?.trustSettings, protocolLabel, protocolSecurity, feature?.kind])
 
   if (!protocolAccessModalOpen || !currentPerm) return null
 
   return (
     <CustomDialog
       open={protocolAccessModalOpen}
-      title="Permission needed"
+      title={feature?.title ?? "Permission needed"}
       icon={getPermissionTypeDoc().icon}
       onClose={handleDeny} // If the user closes via the X, treat as "deny"
     >
@@ -130,12 +134,13 @@ const ProtocolPermissionHandler = () => {
         <Stack spacing={2}>
           <PermissionHeader
             appDomain={currentPerm.originator || 'Unknown app'}
-            contextLine="wants to use your wallet"
+            contextLine={feature ? "is asking to use this app feature" : "wants to use your wallet"}
           />
 
           <RequestCard
-            title={getPermissionTypeDoc().title}
+            title={feature?.title ?? getPermissionTypeDoc().title}
             body={
+              feature?.description ||
               currentPerm.description ||
               protocolDescription ||
               getPermissionTypeDoc().description ||
@@ -148,8 +153,13 @@ const ProtocolPermissionHandler = () => {
               What this allows
             </Typography>
             <Stack spacing={1}>
-              <InfoRow label="Protocol" value={protocolName || protocolLabel || 'Not specified'} />
-              <InfoRow label="Security level" value={securityLabel || 'Not specified'} />
+              {feature ? <>
+                <InfoRow label="App feature" value={feature.feature} />
+                <InfoRow label="Scope" value={Number(protocolSecurity) !== 2 ? 'Only this app' : currentPerm.counterparty === 'self' || !currentPerm.counterparty ? 'Only this app, using your wallet’s own keys' : currentPerm.counterparty === 'anyone' ? 'Only this app, using public keys' : 'Only this app and the selected person or service'} />
+              </> : <>
+                <InfoRow label="Protocol" value={protocolName || protocolLabel || 'Not specified'} />
+                <InfoRow label="Security level" value={securityLabel || 'Not specified'} />
+              </>}
               {currentPerm.counterparty && (
                 <InfoRow
                   label="Counterparty"
@@ -166,6 +176,10 @@ const ProtocolPermissionHandler = () => {
             </Stack>
           </Surface>
 
+          {feature && <details>
+            <summary>Technical details</summary>
+            <Typography variant="body2" sx={{ mt: 1 }}>{protocolLabel} · security level {securityLabel}</Typography>
+          </details>}
           <Surface
             sx={{
               p: 1.75,
@@ -175,7 +189,7 @@ const ProtocolPermissionHandler = () => {
             }}
           >
             <Typography variant="caption" color="text.secondary">
-              You are seeing this because <strong>{currentPerm.originator || 'this app'}</strong> tried to access the protocol above. Choose what happens next.
+              You are seeing this because <strong>{currentPerm.originator || 'this app'}</strong> requested the access described above. Choose what happens next.
             </Typography>
           </Surface>
         </Stack>
@@ -187,6 +201,7 @@ const ProtocolPermissionHandler = () => {
         onAllow={() => void grant(false)}
         onSave={() => void grant(true)}
         busy={granting}
+        note={feature?.kind === 'ecpm' ? 'Payment approval remains separate. Saving access asks you to review any cost.' : undefined}
       />
     </CustomDialog>
   )
