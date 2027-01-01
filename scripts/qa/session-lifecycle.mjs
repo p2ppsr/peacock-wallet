@@ -17,6 +17,20 @@ export async function runSessionLifecycleQA(interruptPrimaryChange = false) {
   const key=PrivateKey.fromHex('03');const identity=key.toPublicKey().toString();const storageIdentity='b'.repeat(64);
   const dbName=localWalletDatabaseName('ttn',identity,storageIdentity);
   const provider=new WalletStorageIdb({chain:'ttn',commissionSatoshis:0,feeModel:{model:'sat/kb',value:1}});provider.dbName=dbName;
+  // The real provider may still finish a settings read after unmount. Track
+  // only this synthetic database, so cleanup owns every fixture connection,
+  // including a connection whose open request completes during teardown.
+  const originalOpen=indexedDB.open.bind(indexedDB), ownedHandles=new Set();
+  let disposing=false, primaryFailure;const databaseCleanup={ownedHandles:0,lateOpens:0,blockedEvents:0,deleted:false};
+  indexedDB.open=(name,...args)=>{
+    const request=originalOpen(name,...args);
+    if(name===dbName)request.addEventListener('success',()=>{
+      const db=request.result;ownedHandles.add(db);
+      if(disposing){databaseCleanup.lateOpens++;db.close();}
+    });
+    return request;
+  };
+
   let current,bridge,bridgeBindings=0,disposed=0;
   let mountedStorage;const openedStores=new Set();
   const sessionCapture=[];
@@ -84,7 +98,8 @@ export async function runSessionLifecycleQA(interruptPrimaryChange = false) {
       const reopened = current.managers.walletManager;
       await reopened.providePrimaryKey(key.toArray('be',32));
       await reopened.providePrivilegedKeyManager(new PrivilegedKeyManager(async () => { throw Error('No privileged operation in read-only QA'); }));
-      await wait(() => reopened.authenticated && current.activeProfile?.identityKey === identity, 'Reopening authenticates a fresh manager for the retained wallet');
+      await wait(() => reopened.authenticated && current.managers.walletManager === reopened &&
+        current.managers.permissionsManager === reopened.underlying && current.activeProfile?.identityKey === identity, 'Reopening authenticates a fresh manager for the retained wallet');
       check(current.managers.permissionsManager !== initial && reopened.underlying === current.managers.permissionsManager, 'Reopen installs a fresh permission manager without reviving the retired one');
       mountedStorage = current.managers.storageManager.getActive();openedStores.add(mountedStorage);
     } else await current.logout();
@@ -92,9 +107,30 @@ export async function runSessionLifecycleQA(interruptPrimaryChange = false) {
     check(rejected,'Logout invalidates the former bound session without weakening its raw guard');
     let legacyRejected=false;try{await manager.getNetwork({});}catch{legacyRejected=true;}
     check(legacyRejected,'The former SDK manager cannot enter a logged-out wallet');
-    return{passed:checks.length,checks,bridgeBindings,disposed,registryInstances:new Set(sessionCapture).size};
-  }catch(error){throw Error(error.message+'; checks='+checks.join(' | ')+'; state='+JSON.stringify({authenticated:current?.managers.walletManager?.authenticated,pm:!!current?.managers.permissionsManager,profile:current?.activeProfile,error:current?.walletStartupError,bridge:!!bridge,registry:!!bridge?.inspector?.walletSessions}));}
-  finally{root.unmount();host.remove();for(const store of openedStores)await store?.destroy?.().catch(()=>{});await provider.destroy().catch(()=>{});await new Promise((resolve,reject)=>{const request=indexedDB.deleteDatabase(dbName);request.onsuccess=resolve;request.onerror=()=>reject(request.error);request.onblocked=()=>reject(Error('Synthetic lifecycle database still open'));});}
+    return{passed:checks.length,checks,bridgeBindings,disposed,registryInstances:new Set(sessionCapture).size,databaseCleanup};
+  }catch(error){primaryFailure=Error(error.message+'; checks='+checks.join(' | ')+'; state='+JSON.stringify({authenticated:current?.managers.walletManager?.authenticated,pm:!!current?.managers.permissionsManager,profile:current?.activeProfile,error:current?.walletStartupError,bridge:!!bridge,registry:!!bridge?.inspector?.walletSessions}));throw primaryFailure;}
+  finally{
+    disposing=true;
+    try {
+      root.unmount();host.remove();
+      for(const store of openedStores)await store?.destroy?.();
+      await provider.destroy();
+      for(const db of ownedHandles)db.close();
+      await new Promise((resolve,reject)=>{
+        const timer=setTimeout(()=>reject(Error('Synthetic lifecycle database cleanup timed out')),2000);
+        const request=indexedDB.deleteDatabase(dbName);
+        request.onsuccess=()=>{clearTimeout(timer);databaseCleanup.deleted=true;resolve();};
+        request.onerror=()=>{clearTimeout(timer);reject(request.error);};
+        request.onblocked=()=>{databaseCleanup.blockedEvents++;for(const db of ownedHandles)db.close();};
+      });
+    } catch(cleanupFailure) {
+      if(primaryFailure)throw Error(primaryFailure.message+'; cleanup='+cleanupFailure.message);
+      throw cleanupFailure;
+    } finally {
+      host.remove();for(const db of ownedHandles)db.close();
+      databaseCleanup.ownedHandles=ownedHandles.size;indexedDB.open=originalOpen;
+    }
+  }
 }
 
 export async function runInterruptedLogoutQA() { return runSessionLifecycleQA(true); }
