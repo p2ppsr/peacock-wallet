@@ -28,6 +28,7 @@ it('shows an unchecked optional choice with accurate disclosure and a reachable 
   expect(text).toContain('IP address')
   expect(text).toContain('does not remove reports already sent')
   expect(text).toContain('send feedback separately')
+  expect(PEACOCK_PRIVACY_POLICY_URL).toBe('https://getmetanet.com/privacy')
   expect(markup).toContain(`href="${PEACOCK_PRIVACY_POLICY_URL}"`)
   expect(markup).toContain('href="/dashboard/feedback"')
   expect(markup).not.toContain('Send anonymous diagnostics')
