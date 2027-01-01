@@ -26,5 +26,4 @@ dist-ssr
 /target
 
 # Materialized and hash-verified during release builds.
-public/chaintracks/*.headers
-public/chaintracks/checkpoint.json
+public/chaintracks/

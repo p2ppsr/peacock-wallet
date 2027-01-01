@@ -36,9 +36,9 @@
   },
   "dependencies": {
     "@bsv/amountinator": "2.1.12",
-    "@bsv/message-box-client": "2.10.1",
-    "@bsv/sdk": "4.5.0",
-    "@bsv/wallet-toolbox-client": "3.2.0",
+    "@bsv/message-box-client": "2.11.0",
+    "@bsv/sdk": "4.6.0",
+    "@bsv/wallet-toolbox-client": "3.2.1",
     "@emotion/react": "^11.14.0",
     "@emotion/styled": "^11.14.1",
     "@mui/icons-material": "^6.5.0",

@@ -45,8 +45,9 @@ is not native or signed-build qualification.
 `npm run test:wallet-browser` starts a temporary loopback Vite server and runs the
 real React provider with the installed SDK, Toolbox wallet, permission manager
 and a disposable IndexedDB wallet. It also exercises independent receipt recovery
-through a guarded permission layer and both completion orders for a stalled inbox
-refresh. The probes use controlled services and empty test wallets. External
+through a guarded permission layer, both completion orders for a stalled inbox
+refresh, and recorded activity states with expandable recovery advice. The probes
+use controlled services and empty test wallets. External
 requests are blocked; these checks do not qualify funded or signed native builds.
 
 CI runs Chromium and WebKit after `npm ci`, without an SDK source alias. A missing

@@ -25,7 +25,8 @@ const allModules = [
   ['lifecycle', '/scripts/qa/session-lifecycle.mjs', 'runSessionLifecycleQA'],
   ['guarded-receipts', '/scripts/qa/receipt-session.mjs', 'runSessionReceiptQA'],
   ['pending-refresh', '/scripts/qa/receipt-refresh.mjs', 'runPendingRefreshReceiptQA'],
-  ['refresh-before-read', '/scripts/qa/receipt-refresh.mjs', 'runPendingRefreshReceiptQA']
+  ['refresh-before-read', '/scripts/qa/receipt-refresh.mjs', 'runPendingRefreshReceiptQA'],
+  ['activity-states', '/scripts/qa/activity-status.mjs', 'runActivityStatusQA']
 ];
 const html = '<!doctype html><html lang="en"><head><title>Wallet lifecycle and recovery QA</title></head><body></body></html>';
 const tauri = () => {
