@@ -66,8 +66,14 @@ export async function runTtnOverviewQA() {
     await pause();
     await wait(() => (!compact || menu()) && host.querySelector('h1')?.textContent ===
       (entry.endsWith('/home') ? 'Overview' : 'Payments'), 'Dashboard did not open ' + entry);
-    // Let the compact drawer and dashboard width transitions settle.
-    if (compact) await new Promise(resolve => setTimeout(resolve, 350));
+    // WebKit can start the drawer transition after the first layout.
+    // Wait for actual layout completion instead of guessing the frame time.
+    if (compact) {
+      await wait(() => {
+        const wrap = menu()?.closest('main > div');
+        return wrap && Math.abs(wrap.getBoundingClientRect().left) <= 1;
+      }, 'Compact navigation did not finish collapsing');
+    }
     await pause();
   };
   const inspectWarning = label => {
@@ -83,7 +89,9 @@ export async function runTtnOverviewQA() {
     const bounds = banner.getBoundingClientRect();
     check(bounds.left >= -1 && bounds.right <= innerWidth + 1 && bounds.top >= -1 && bounds.bottom <= innerHeight &&
       message.scrollWidth <= message.clientWidth + 1 && message.scrollHeight <= message.clientHeight + 1,
-      label + ' warning wraps within the window without clipping');
+      label + ' warning wraps within the window without clipping: ' +
+      JSON.stringify([innerWidth,innerHeight,bounds.left,bounds.right,bounds.top,bounds.bottom,
+        message.scrollWidth,message.clientWidth,message.scrollHeight,message.clientHeight]));
     if (compact) check(menu().getBoundingClientRect().right <= icon.getBoundingClientRect().left,
       label + ' navigation control clears the warning');
   };

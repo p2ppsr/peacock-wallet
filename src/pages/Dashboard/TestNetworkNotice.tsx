@@ -18,11 +18,12 @@ export default function TestNetworkNotice({ menuOpen }: { menuOpen: boolean }) {
         borderRadius: 0,
         boxShadow: 'none',
         alignItems: 'center',
+        minWidth: 0,
         // Leave room for the navigation button when the drawer is collapsed.
         pl: menuOpen ? 2 : 8,
         minHeight: menuOpen ? 48 : 64,
         '& .MuiAlert-icon': { color: 'inherit', opacity: 1 },
-        '& .MuiAlert-message': { minWidth: 0, overflowWrap: 'anywhere' }
+        '& .MuiAlert-message': { flex: 1, minWidth: 0, overflowWrap: 'anywhere', whiteSpace: 'normal' }
       })}
     >
       TerraTestNet · Test funds only. These funds have no real value.

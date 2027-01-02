@@ -110,12 +110,9 @@ export default function Dashboard() {
 
   return (
     <Box key={profileKey} sx={{ ...styles.content_wrap, display: 'flex', flexDirection: 'column', marginLeft: getMargin(), transition: 'margin 0.3s ease' }}>
-      <div style={{
-        flexShrink: 0,
-        marginLeft: 0,
-        width: menuOpen ? `calc(100vw - ${getMargin()})` : '100vw',
-        transition: 'width 0.3s ease, margin 0.3s ease'
-      }}>
+      {/* Stretch to the remaining space, including during drawer transitions.
+          100vw can extend beneath a scrollbar or past a moving sidebar. */}
+      <div style={{ flexShrink: 0, minWidth: 0 }}>
         <TestNetworkNotice menuOpen={menuOpen} />
         {redirectOpen && (
         <Dialog
