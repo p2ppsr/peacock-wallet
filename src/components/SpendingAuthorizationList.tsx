@@ -1,4 +1,5 @@
 import { requestSpendingLimit } from '../spendingLimitRequest'
+import { isPaperTradeOrigin } from '../paperTradeOrigin'
 import { currentFeeDecision, PermissionFeeCancelled, verifySavedLimit } from '../permissionFeeConsent';
 import {
   Dialog, DialogTitle, DialogContent, DialogContentText,
@@ -31,6 +32,7 @@ export const SpendingAuthorizationList: FC<Props> = ({
 }) => {
   const { managers, spendingRequests, settings, activeProfile, environment } = useContext(WalletContext);
   const rates = useContext(ExchangeRateContext);
+  const perPaymentOnly = isPaperTradeOrigin(app)
 
   // --------------------------------------------------------------------------
   //   STATE
@@ -94,7 +96,7 @@ export const SpendingAuthorizationList: FC<Props> = ({
         return
       }
       const auth = rows[0] ?? null
-      const spent = auth ? await manager.querySpentSince(auth) : 0
+      const spent = auth && !perPaymentOnly ? await manager.querySpentSince(auth) : 0
       if (id !== generation.current || !stillCurrent()) return
       if ((auth && !validSats(auth.authorizedAmount)) || !Number.isSafeInteger(spent)) {
         throw new Error('Unable to verify the spending limit.')
@@ -110,7 +112,7 @@ export const SpendingAuthorizationList: FC<Props> = ({
     } finally {
       if (id === generation.current && stillCurrent()) setBusy(b => ({ ...b, list: false }))
     }
-  }, [app, manager, scope, onEmptyList, signatureFromAuth])
+  }, [app, manager, scope, onEmptyList, signatureFromAuth, perPaymentOnly])
 
   const refreshAuthorizationsVerified = useCallback(async (o?: {
     minAttempts?: number
@@ -182,7 +184,7 @@ export const SpendingAuthorizationList: FC<Props> = ({
   };
 
   const submitLimit = async () => {
-    if (submitting.current || !review?.sats || !manager) return
+    if (perPaymentOnly || submitting.current || !review?.sats || !manager) return
     const amount = review.sats
     const selected = current.current
     const stillCurrent = () => selected !== null && current.current === selected &&
@@ -341,7 +343,11 @@ export const SpendingAuthorizationList: FC<Props> = ({
     </Box>
   }
 
-  const editor = (
+  if (perPaymentOnly && !authorization) {
+    return <Typography role="status">Monthly limits aren’t available for PaperTrade.</Typography>
+  }
+
+  const editor = perPaymentOnly ? null : (
     <Box sx={{ ...permissionActionColors, width: '100%', maxWidth: 460, mx: 'auto', mt: 2, textAlign: 'left', overflowWrap: 'anywhere' }}>
       <TextField
         fullWidth
@@ -373,9 +379,13 @@ export const SpendingAuthorizationList: FC<Props> = ({
     <>
       {/* revoke-confirmation dialog */}
       <Dialog open={dialogOpen} onClose={() => setDialogOpen(false)}>
-        <DialogTitle>Revoke authorization?</DialogTitle>
+        <DialogTitle>{perPaymentOnly ? 'Revoke old limit?' : 'Revoke authorization?'}</DialogTitle>
         <DialogContent>
-          <DialogContentText>You can re-authorise spending the next time you use this app.</DialogContentText>
+          <DialogContentText>
+            {perPaymentOnly
+              ? 'This removes the old limit. You’ll still approve each PaperTrade payment separately.'
+              : 'You can re-authorise spending the next time you use this app.'}
+          </DialogContentText>
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setDialogOpen(false)} disabled={busy.revoke}>Cancel</Button>
@@ -396,24 +406,28 @@ export const SpendingAuthorizationList: FC<Props> = ({
           ) : (
             <>
               <Typography component="h2" variant="h6" sx={{ overflowWrap: 'anywhere' }} gutterBottom>
-                Monthly spending limit · {exactSats(authorization.authorizedAmount, test)}
+                {perPaymentOnly ? 'Old monthly limit' : 'Monthly spending limit'} · {exactSats(authorization.authorizedAmount, test)}
               </Typography>
 
-              <Box mb={3}>{editor}</Box>
-
-              {/* Current spending progress section */}
-              <Box>
-                <Typography variant="body1" gutterBottom>Current spending</Typography>
-                <LinearProgress
-                  aria-label="Monthly spending"
-                  variant="determinate"
-                  value={Math.min(Math.max(currentSpending, 0) / authorization.authorizedAmount * 100, 100)}
-                  sx={{ height: 8, borderRadius: 4, mb: 1 }}
-                />
-                <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
-                  {exactSats(Math.abs(currentSpending), test)} {currentSpending < 0 ? 'in net credits' : 'spent'}
-                </Typography>
-              </Box>
+              {perPaymentOnly ? (
+                <Typography>Peacock won’t use this limit to approve payments.</Typography>
+              ) : (
+                <>
+                  <Box mb={3}>{editor}</Box>
+                  <Box>
+                    <Typography variant="body1" gutterBottom>Current spending</Typography>
+                    <LinearProgress
+                      aria-label="Monthly spending"
+                      variant="determinate"
+                      value={Math.min(Math.max(currentSpending, 0) / authorization.authorizedAmount * 100, 100)}
+                      sx={{ height: 8, borderRadius: 4, mb: 1 }}
+                    />
+                    <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
+                      {exactSats(Math.abs(currentSpending), test)} {currentSpending < 0 ? 'in net credits' : 'spent'}
+                    </Typography>
+                  </Box>
+                </>
+              )}
 
               <Box mt={3} textAlign="center">
                 <Button

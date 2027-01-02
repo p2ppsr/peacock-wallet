@@ -1,3 +1,5 @@
+import { isPaperTradeOrigin } from './paperTradeOrigin'
+
 export const INTERNAL_ADMIN_ORIGINATOR = 'metanet-client.wallet.internal'
 export const LEGACY_ADMIN_ORIGINATOR = 'admin.com'
 export const ORIGIN_REQUIRED = 'ORIGIN_REQUIRED'
@@ -28,11 +30,17 @@ export class WalletBridgeOriginError extends Error {
 
 export function normalizeBridgeHeaders(headers: unknown): NormalizedHeaders {
   const normalized: NormalizedHeaders = {}
+  const add = (key: string, value: unknown) => {
+    const name = key.toLowerCase()
+    // parseBridgeOrigin must reject ambiguous origins, including mixed case
+    // duplicate headers forwarded by the native HTTP adapter.
+    normalized[name] = name === 'origin' && normalized.origin !== undefined ? 'null' : String(value)
+  }
 
   if (Array.isArray(headers)) {
     for (const entry of headers) {
       if (Array.isArray(entry) && entry.length >= 2) {
-        normalized[String(entry[0]).toLowerCase()] = String(entry[1])
+        add(String(entry[0]), entry[1])
       }
     }
     return normalized
@@ -40,7 +48,7 @@ export function normalizeBridgeHeaders(headers: unknown): NormalizedHeaders {
 
   if (headers && typeof headers === 'object') {
     for (const [key, value] of Object.entries(headers as Record<string, unknown>)) {
-      normalized[key.toLowerCase()] = String(value)
+      add(key, value)
     }
   }
 
@@ -102,16 +110,16 @@ export function normalizeBridgeOriginatorValue(raw: string, errorMessage = 'Inva
 
 export function parseBridgeOrigin(headers: NormalizedHeaders): string {
   const rawOrigin = headers.origin
-  if (rawOrigin) {
-    return normalizeOriginValue(rawOrigin, 'Invalid Origin header')
-  }
-
   const rawOriginator = headers.originator
-  if (rawOriginator) {
-    return normalizeBridgeOriginatorValue(rawOriginator)
+  if (!rawOrigin && !rawOriginator) throw new WalletBridgeOriginError(ORIGIN_REQUIRED, 'Origin header is required')
+  const host = rawOrigin ? normalizeOriginValue(rawOrigin, 'Invalid Origin header') : normalizeBridgeOriginatorValue(rawOriginator)
+  // A reader visit belongs to one HTTPS origin. Do not share it with an
+  // insecure page or a host-only Originator claim after host normalization.
+  const hostname = host.split(':', 1)[0]
+  if (isPaperTradeOrigin(hostname) && rawOrigin !== `https://${hostname}`) {
+    throw new WalletBridgeOriginError(INVALID_ORIGIN, 'Open PaperTrade over HTTPS.')
   }
-
-  throw new WalletBridgeOriginError(ORIGIN_REQUIRED, 'Origin header is required')
+  return host
 }
 
 export function manifestUrlForOriginator(originator: string): string {

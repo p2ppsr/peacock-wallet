@@ -82,6 +82,29 @@ export async function runSpendingScopeQA({expectStale = false, observe = async (
       check(limit(222)&&!limit(111),'Cancelling app A consent preserves app B’s spending limit');
     } finally {currentFeeDecision()?.decide(false);}
     await observe(host);
+    // An old PaperTrade limit is visible for removal only. Its spending history
+    // must not be needed to revoke it, and removal must never open the editor.
+    for (app of ['papertrade.metanet.app', 'staging-papertrade.metanet.app']) {
+      revoked.length = 0;
+      const saved = token(app, 333);
+      currentManager = {
+        listSpendingAuthorizations: async () => revoked.length ? [] : [saved],
+        revokePermission: async selected => { revoked.push(selected); }
+      };
+      render();
+      await wait(() => host.textContent.includes('Old monthly limit · 333 test sats'), app + ' identifies the old limit');
+      check(host.textContent.includes('won’t use this limit') && !host.querySelector('input, [role="progressbar"]'),
+        app + ' shows an inactive limit without an editor or spending meter');
+      await revokeVisible();
+      check(revoked[0] === saved, app + ' revokes only its own saved limit');
+      await wait(() => host.textContent.includes('Monthly limits aren’t available'), app + ' confirms the old limit is gone');
+      check(!host.querySelector('input, button'), app + ' does not offer a replacement limit');
+      await wait(() => !document.querySelector('[role="dialog"]'), app + ' closes the confirmation');
+    }
+    app = 'papertrade.metanet.app.example';
+    render();
+    await wait(() => host.querySelector('input'), 'A different host can still set a limit');
+    check(host.textContent.includes('Monthly limit ('), 'A similar hostname keeps its monthly limit editor');
     return{passed:checks.length,checks,readCalls,revoked:revoked.map(x=>x.originator)};
   }finally{currentFeeDecision()?.decide(false);root.unmount();host.remove();}
 }

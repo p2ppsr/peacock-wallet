@@ -34,6 +34,8 @@ const allModules = [
   ['pending-refresh', '/scripts/qa/receipt-refresh.mjs', 'runPendingRefreshReceiptQA'],
   ['refresh-before-read', '/scripts/qa/receipt-refresh.mjs', 'runPendingRefreshReceiptQA'],
   ['activity-states', '/scripts/qa/activity-status.mjs', 'runActivityStatusQA'],
+  ['papertrade-visit', '/scripts/qa/papertrade-visit.mjs', 'runPaperTradeVisitQA'],
+  ['narrow-papertrade-visit', '/scripts/qa/papertrade-visit.mjs', 'runPaperTradeVisitQA'],
   ['recipient-privacy', '/scripts/qa/recipient-privacy.mjs', 'runRecipientPrivacyQA'],
   ['narrow-recipient-privacy', '/scripts/qa/recipient-privacy.mjs', 'runRecipientPrivacyQA']
 ];
@@ -87,6 +89,12 @@ const tauri = () => {
             await page.exposeFunction('observeRecipientState', async state => {
               await page.screenshot({path: path.join(output, `${name}-${journey}-${state}.png`), fullPage: true});
             });
+          }
+          if (journey.endsWith('papertrade-visit')) {
+            await page.exposeFunction('observePaperTrade', async state => {
+              if (output) await page.screenshot({path: path.join(output, `${name}-${journey}-${state}.png`), animations: 'disabled'});
+            });
+            await page.exposeFunction('paperTradeKey', key => page.keyboard.press(key));
           }
           await page.goto(origin + '/wallet-qa');
           const result = await page.evaluate(async ({module, exported, journey}) => {

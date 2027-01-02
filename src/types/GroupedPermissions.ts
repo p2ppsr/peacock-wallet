@@ -1,3 +1,5 @@
+import type { WalletPermissionsManager } from '@bsv/wallet-toolbox-client'
+
 // Define types for the grouped permissions feature
 export interface SpendingAuthorization {
   amount: number;
@@ -47,6 +49,9 @@ export interface CounterpartyPermissionRequest {
 }
 
 export interface GroupPermissionRequest {
+  permissionsManager?: WalletPermissionsManager;
+  visitKind?: 'papertrade';
+  allowFreeVisit?: () => Promise<void>;
   requestID: string;
   originator: string;
   permissions: GroupedPermissions;

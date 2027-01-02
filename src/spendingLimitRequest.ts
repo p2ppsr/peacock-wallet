@@ -1,4 +1,5 @@
 import type { WalletPermissionsManager } from '@bsv/wallet-toolbox-client'
+import { isPaperTradeOrigin } from './paperTradeOrigin'
 
 type Action = 'create' | 'increase'
 type Lines = NonNullable<Parameters<WalletPermissionsManager['ensureSpendingAuthorization']>[0]['lineItems']>
@@ -8,6 +9,7 @@ type Lines = NonNullable<Parameters<WalletPermissionsManager['ensureSpendingAuth
 const edits = new WeakMap<Lines, { manager: WalletPermissionsManager, satoshis: number, action: Action }>()
 
 export async function requestSpendingLimit(manager: WalletPermissionsManager, originator: string, satoshis: number, action: Action) {
+  if (isPaperTradeOrigin(originator)) throw new Error('Approve each PaperTrade payment separately.')
   const lineItems: Lines = []
   edits.set(lineItems, { manager, satoshis, action })
   try {
@@ -20,8 +22,8 @@ export async function requestSpendingLimit(manager: WalletPermissionsManager, or
   }
 }
 
-export function spendingLimitAction(manager: WalletPermissionsManager, request?: { lineItems: Lines, authorizationAmount: number }) {
-  if (request?.lineItems?.length !== 0) return undefined
+export function spendingLimitAction(manager: WalletPermissionsManager, request?: { originator: string, lineItems: Lines, authorizationAmount: number }) {
+  if (request?.lineItems?.length !== 0 || isPaperTradeOrigin(request.originator)) return undefined
   const edit = edits.get(request.lineItems)
   return edit && edit.manager === manager && edit.satoshis === request.authorizationAmount ? edit.action : undefined
 }
