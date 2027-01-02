@@ -33,7 +33,7 @@ it.each(['group', 'payment'] as const)('preserves an explicit %s refusal through
   const originator = 'staging-papertrade.metanet.app'
   const group = { protocolPermissions: [{ protocolID: [1, 'identity key retrieval'] }] }
   const manager = new PaperTradePermissionsManager({
-    listOutputs: async () => ({ totalOutputs: 0, outputs: [] })
+    listOutputs: async () => ({ totalOutputs: 0, outputs: [] as never[] })
   } as unknown as WalletInterface, 'wallet.internal', { seekGroupedPermission: true })
   vi.spyOn(manager as any, 'fetchManifestPermissions').mockResolvedValue({ groupPermissions: group })
   manager.bindCallback('onGroupedPermissionRequested', async ({ requestID }) => manager.denyGroupedPermission(requestID))
