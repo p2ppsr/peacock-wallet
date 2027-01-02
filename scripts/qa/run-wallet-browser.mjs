@@ -22,6 +22,7 @@ server = await createServer({
   resolve: {preserveSymlinks: true, dedupe: ['react', 'react-dom']}
 });
 const allModules = [
+  ['payment-balance', '/scripts/qa/payment-balance.mjs', 'runPaymentBalanceQA'],
   ['greeter', '/scripts/qa/greeter.mjs', 'runGreeterQA'],
   ['narrow-greeter', '/scripts/qa/greeter.mjs', 'runGreeterQA'],
   ['ttn-overview', '/scripts/qa/ttn-overview.mjs', 'runTtnOverviewQA'],
@@ -79,6 +80,11 @@ const tauri = () => {
           if (output && ['guarded-receipts', 'narrow-receipts'].includes(journey)) {
             await page.exposeFunction('observeReceiptState', async state => {
               if (state === 'needs-details') await page.screenshot({path: path.join(output, `${name}-${journey}-needs-details.png`), fullPage: true});
+            });
+          }
+          if (output && journey === 'payment-balance') {
+            await page.exposeFunction('observeBalance', async state => {
+              await page.screenshot({path: path.join(output, `${name}-balance-${state}.png`), clip: { x: 0, y: 0, width: 270, height: 255 }});
             });
           }
           if (output && journey === 'spending-scope') {

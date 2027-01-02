@@ -1,4 +1,5 @@
 import { WalletSessionError, type WalletInterface, type WalletSessionRegistry } from '@bsv/sdk'
+import { watchBalanceAction } from './walletBalanceActivity'
 import type { NormalizedHeaders } from './walletBridgeOrigin'
 
 /** A cancelled build must never become the selected wallet when its setup resumes. */
@@ -14,6 +15,10 @@ export function guardWalletSessionEffects(wallet: WalletInterface, assertCurrent
       if (typeof value !== 'function') return value
       return (...args: unknown[]) => {
         assertCurrent()
+        if (property === 'createAction' || property === 'signAction' || property === 'abortAction') {
+          const reference = (args[0] as { reference?: string })?.reference
+          return watchBalanceAction(target, property, reference, () => value.apply(target, args))
+        }
         return value.apply(target, args)
       }
     }

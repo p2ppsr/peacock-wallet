@@ -13,6 +13,7 @@ vi.mock('react', () => ({
   useCallback: (callback: unknown) => callback,
   useContext: () => harness.context,
   useEffect: (effect: () => void | (() => void)) => { harness.effects.push(effect) },
+  useSyncExternalStore: (_subscribe: unknown, get: () => unknown) => get(),
   useRef: (initial: unknown) => ({ current: initial }),
   useState: (initial: unknown) => {
     const setter = vi.fn()
@@ -132,7 +133,7 @@ describe('dashboard account balance', () => {
     expect(harness.context.managers!.wallet.listOutputs).toHaveBeenCalledTimes(1)
     resolve({ totalOutputs: 7, outputs: [] })
     await pending
-    await Promise.resolve()
+    await vi.waitFor(() => expect(harness.setters[0]).toHaveBeenLastCalledWith(1234))
     expect(harness.context.managers!.wallet.listOutputs).toHaveBeenCalledTimes(2)
     expect(harness.setters[0]).not.toHaveBeenCalledWith(7)
     expect(harness.setters[0]).toHaveBeenLastCalledWith(1234)
@@ -147,6 +148,26 @@ describe('dashboard account balance', () => {
     expect(harness.setters[0]).not.toHaveBeenCalled()
     await balance.refresh()
     expect(harness.setters[0]).toHaveBeenCalledWith(1234)
+  })
+
+  it('recovers after a stalled read and discards a late response', async () => {
+    vi.useFakeTimers()
+    try {
+      const list = harness.context.managers!.wallet.listOutputs
+      let resolve!: (value: { totalOutputs: number }) => void
+      list.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+      const balance = useAccountBalance()
+      const stalled = balance.refresh()
+      await vi.advanceTimersByTimeAsync(15_000)
+      await stalled
+      expect(harness.setters[0]).not.toHaveBeenCalled()
+      expect(harness.setters[2]).toHaveBeenLastCalledWith('Could not refresh the balance. Try again.')
+      await balance.refresh()
+      resolve({ totalOutputs: 0 })
+      await vi.runAllTimersAsync()
+      expect(harness.setters[0]).toHaveBeenCalledExactlyOnceWith(1234)
+      expect(harness.setters[2]).toHaveBeenLastCalledWith('')
+    } finally { vi.useRealTimers() }
   })
 
   it('finishes loading without requests when balance fetching is disabled', async () => {
