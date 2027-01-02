@@ -52,7 +52,7 @@ import {
   type WalletStorageBenchmarkResult
 } from './walletStorageBenchmark'
 
-import { PaperTradePermissionsManager } from './paperTradeReadingPermissions'
+import { VisitPermissionsManager, SOCIALCERT_STAGE } from './socialCertVisit'
 import { todoNetwork, visitAppName } from './paperTradeOrigin'
 import { isAppPaused } from './deviceAppAccess'
 import React, { useState, useEffect, useLayoutEffect, createContext, useMemo, useCallback, useContext, useRef } from 'react'
@@ -435,7 +435,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
   }, [captureWalletSession]);
   const invalidateWalletSessions = useCallback(() => {
     const manager = permissionsManagerRef.current
-    if (manager instanceof PaperTradePermissionsManager) manager.clearVisits()
+    if (manager instanceof VisitPermissionsManager) manager.clearVisits()
     ecpmSession.dispose();
     walletSessionEpochRef.current += 1;
     walletSessionCaptureRef.current = undefined;
@@ -561,7 +561,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
     const manager = managers.permissionsManager
     permissionsManagerRef.current = manager
     return () => {
-      if (manager instanceof PaperTradePermissionsManager) manager.clearVisits()
+      if (manager instanceof VisitPermissionsManager) manager.clearVisits()
       permissionsManagerRef.current = undefined
     }
   }, [managers.permissionsManager])
@@ -928,12 +928,13 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
     requestID: string,
     permissions: GroupedPermissions,
     originator: string
-  }, source: PaperTradePermissionsManager): Promise<void> => {
+  }, source: VisitPermissionsManager): Promise<void> => {
     const { requestID, originator, permissions } = args
     if (!requestID || !permissions) return
 
     const taskNetwork = todoNetwork(originator)
-    let offer: Awaited<ReturnType<PaperTradePermissionsManager['preparePaperTradeReadingOffer' | 'prepareTodoVisitOffer']>>
+    const socialCert = originator === SOCIALCERT_STAGE
+    let offer: { reviewedPermissions: GroupedPermissions, allow: () => Promise<void> } | undefined
     if (visitAppName(originator)) {
       const captured = walletSessionCaptureRef.current
       const storage = storageScopeRef.current
@@ -944,7 +945,10 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
       }
       try {
         assertCurrent()
-        if (taskNetwork) {
+        if (socialCert) {
+          const allow = source.socialCertOffer(requestID, originator, permissions, assertCurrent)
+          if (allow) offer = { reviewedPermissions: permissions, allow }
+        } else if (taskNetwork) {
           const key = getGroupCooldownKey(originator, permissions)
           if (storage?.network === taskNetwork && !isGroupCooldownActive(key)) {
             offer = await source.prepareTodoVisitOffer(requestID, originator, permissions, assertCurrent)
@@ -978,7 +982,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
       originator,
       permissions: offer?.reviewedPermissions ?? permissions,
       permissionsManager: source,
-      visitKind: offer ? taskNetwork ? 'todo' : 'papertrade' : undefined,
+      visitKind: offer ? socialCert ? 'socialcert' : taskNetwork ? 'todo' : 'papertrade' : undefined,
       allowFreeVisit: offer && (async () => {
         groupRequestCooldownKeyByIdRef.current.delete(requestID)
         await offer.allow()
@@ -1528,7 +1532,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
       });
       const ecpm = ecpmSession.replace({ keyDeriver: wallet.keyDeriver }, () => ecpmPermissionsManager, ecpmGeneration);
       const permissionConfig = { ...getPermissionConfigForMode(), permissionModules: { ecpm } };
-      const permissionsManager = new PaperTradePermissionsManager(guardedWallet, adminOriginator, permissionConfig);
+      const permissionsManager = new VisitPermissionsManager(guardedWallet, adminOriginator, permissionConfig, chain);
       ecpmPermissionsManager = permissionsManager;
 
       if (protocolPermissionCallback) {

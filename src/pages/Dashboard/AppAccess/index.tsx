@@ -34,7 +34,7 @@ import ProtocolPermissionList from '../../../components/ProtocolPermissionList';
 import BasketAccessList from '../../../components/BasketAccessList';
 import CertificateAccessList from '../../../components/CertificateAccessList';
 import SpendingAuthorizationList from '../../../components/SpendingAuthorizationList';
-import { todoNetwork, visitAppName } from '../../../paperTradeOrigin';
+import { SOCIALCERT_STAGE, todoNetwork, visitAppName } from '../../../paperTradeOrigin';
 import fetchAndCacheAppData from '../../../utils/fetchAndCacheAppData';
 import { DEFAULT_APP_ICON } from '../../../constants/popularApps';
 import { WalletContext } from '../../../WalletContext';
@@ -172,6 +172,7 @@ const AppAccess = () => {
 
   const revokeAllProtocols = useCallback(async () => {
     if (!managers?.permissionsManager) return;
+    if (normalizedDomain === SOCIALCERT_STAGE) managers.permissionsManager.revokeSessionPermissions(normalizedDomain, ['protocol']);
     const tokens = await managers.permissionsManager.listProtocolPermissions({ originator: normalizedDomain });
     const revoked = await revokeMany(tokens);
     try {
@@ -460,6 +461,7 @@ const AppAccess = () => {
       </Box>
 
       <DeviceAppAccess key={originator} origin={originator} onPause={() => {
+        if (normalizedDomain === SOCIALCERT_STAGE) managers?.permissionsManager?.revokeSessionPermissions(normalizedDomain, ['protocol']);
         if (todoNetwork(normalizedDomain)) managers?.permissionsManager?.revokeSessionPermissions(normalizedDomain, ['basket']);
       }} />
       {lgUp ? (

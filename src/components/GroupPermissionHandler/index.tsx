@@ -72,7 +72,8 @@ const FreeVisitDialog = ({ request }: { request: GroupRequest }) => {
   const description = useId()
 
   const todo = request.visitKind === 'todo'
-  const app = todo ? 'ToDo' : 'PaperTrade'
+  const socialCert = request.visitKind === 'socialcert'
+  const app = todo ? 'ToDo' : socialCert ? 'SocialCert' : 'PaperTrade'
   const decide = async (allow: boolean | 'ask') => {
     if (inProgress.current || (allow && changed)) return
     inProgress.current = true
@@ -91,7 +92,7 @@ const FreeVisitDialog = ({ request }: { request: GroupRequest }) => {
   return (
     <CustomDialog
       open={groupPermissionModalOpen}
-      title={`Allow ${app}?`}
+      title={socialCert ? 'Connect to SocialCert?' : `Allow ${app}?`}
       onClose={() => void decide(false)}
       aria-describedby={description}
     >
@@ -103,9 +104,9 @@ const FreeVisitDialog = ({ request }: { request: GroupRequest }) => {
           <Typography role="alert">Your wallet changed. Open {app} again to check access.</Typography>
         ) : (
           <>
-            <Typography sx={{ mb: 0.5, lineHeight: 1.35 }}>{todo ? 'Access is free for 5 minutes.' : 'Profile access ends in 5 minutes. No charge.'}</Typography>
+            <Typography sx={{ mb: 0.5, lineHeight: 1.35 }}>{socialCert ? 'Use your wallet identity to verify your email.' : todo ? 'Access is free for 5 minutes.' : 'Profile access ends in 5 minutes. No charge.'}</Typography>
             <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.35 }}>
-              {todo
+              {socialCert ? 'Free for 5 minutes. Saving or paying needs approval.' : todo
                 ? 'ToDo can read and save tasks in this profile. You approve each task fee separately.'
                 : 'PaperTrade can recognize this profile and check which pages you’ve unlocked. Each payment needs your approval.'}
             </Typography>

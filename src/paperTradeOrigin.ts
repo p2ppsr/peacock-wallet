@@ -5,6 +5,7 @@ export function isPaperTradeOrigin(originator: string | undefined) {
   return host !== undefined && paperTradeOrigins.has(host)
 }
 
+export const SOCIALCERT_STAGE = 'staging.socialcert.net'
 export const todoHosts = ['todo.metanet.app', 'staging-todo.metanet.app'] as const
 
 export function todoNetwork(originator?: string) {
@@ -19,5 +20,6 @@ export function todoNetwork(originator?: string) {
 export function visitAppName(originator?: string) {
   if (isPaperTradeOrigin(originator)) return 'PaperTrade'
   if (todoNetwork(originator)) return 'ToDo'
+  if (originator === SOCIALCERT_STAGE) return 'SocialCert'
   return undefined
 }

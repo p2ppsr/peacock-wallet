@@ -88,6 +88,7 @@ pub fn parse_bridge_origin(headers: &HeaderMap) -> Result<String, OriginError> {
             | "staging-papertrade.metanet.app"
             | "todo.metanet.app"
             | "staging-todo.metanet.app"
+            | "staging.socialcert.net"
     ) {
         let expected = format!("https://{}", hostname);
         if browser_origin != Some(expected.as_str())
@@ -117,6 +118,7 @@ mod tests {
             "staging-papertrade.metanet.app",
             "todo.metanet.app",
             "staging-todo.metanet.app",
+            "staging.socialcert.net",
         ] {
             let https = format!("https://{}", host);
             assert_eq!(parse("origin", &https), Ok(host.to_string()));
