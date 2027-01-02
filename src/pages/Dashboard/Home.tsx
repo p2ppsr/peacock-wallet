@@ -7,8 +7,7 @@ import {
   CodeRounded,
   ForumRounded,
   OpenInNewRounded,
-  SendRounded,
-  ShoppingBagRounded
+  SendRounded
 } from '@mui/icons-material'
 import {
   Box,
@@ -22,6 +21,7 @@ import {
   Typography
 } from '@mui/material'
 import { openUrl } from '../../utils/openUrl'
+import { permissionActionColors } from '../../components/Theme'
 
 type QuickActionProps = {
   title: string
@@ -76,7 +76,7 @@ export default function Home() {
 
       <Typography variant="h5" sx={{ mb: 2 }}>Quick actions</Typography>
       <Grid container spacing={2.5} sx={{ mb: 4 }}>
-        <Grid item xs={12} sm={4}>
+        <Grid item xs={12} sm={6}>
           <QuickAction
             title="Send"
             description="Pay a verified identity."
@@ -84,20 +84,12 @@ export default function Home() {
             onClick={() => navigate('/dashboard/payments?tab=send')}
           />
         </Grid>
-        <Grid item xs={12} sm={4}>
+        <Grid item xs={12} sm={6}>
           <QuickAction
             title="Receive"
             description="Show your payment request."
             icon={<CallReceivedRounded />}
             onClick={() => navigate('/dashboard/payments?tab=receive')}
-          />
-        </Grid>
-        <Grid item xs={12} sm={4}>
-          <QuickAction
-            title="Buy sats"
-            description="Add funds with Satoshi Shop."
-            icon={<ShoppingBagRounded />}
-            onClick={() => navigate('/dashboard/payments?tab=buy')}
           />
         </Grid>
       </Grid>
@@ -125,7 +117,7 @@ export default function Home() {
                 <Typography color="text.secondary" sx={{ mt: 0.75, mb: 2 }}>
                   Reopen recent apps and review the permissions each app can use.
                 </Typography>
-                <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.25}>
+                <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.25} sx={permissionActionColors}>
                   <Button variant="contained" endIcon={<ArrowForwardRounded />} onClick={() => navigate('/dashboard/apps')}>
                     Open apps
                   </Button>

@@ -45,7 +45,6 @@ import { ExchangeRateContext } from '../../../components/AmountDisplay/ExchangeR
 import AmountDisplay from '../../../components/AmountDisplay'
 import { isSupportedFiatCurrency } from '../../../utils/currency'
 import type { WalletChain } from '../../../config'
-import { showSatoshiShopFundingModal, showSatoshiShopPendingTransactionsModal } from '../../Shop/shopModal'
 import { guardAmountPaste, walletUnit, exactSats, validSats, type AmountDraft } from '../../../utils/walletAmount'
 import { unsupportedRecipient } from '../../../utils/unsupportedRecipient'
 import {
@@ -979,63 +978,10 @@ function ReceivePanel({ identityKey, link, onCopy, copied }: ReceivePanelProps) 
   )
 }
 
-type BuyPanelProps = {
-  wallet: WalletInterface | null
-  satoshisPerUSD?: number
-}
-
-function BuyPanel({ wallet, satoshisPerUSD }: BuyPanelProps) {
-  const [funding, setFunding] = useState(false)
-
-  const openPurchase = async (pending = false) => {
-    if (!wallet) return
-    setFunding(true)
-    try {
-      const options = {
-        title: 'Buy sats',
-        introText: 'Use your card to add sats to Peacock.',
-        postPurchaseText: 'Your balance will update when the purchase arrives.',
-        cancelText: 'Close',
-        marketSatoshisPerUSD: satoshisPerUSD
-      }
-      if (pending) {
-        await showSatoshiShopPendingTransactionsModal(wallet, options)
-      } else {
-        await showSatoshiShopFundingModal(wallet, 0, options)
-      }
-    } finally {
-      setFunding(false)
-    }
-  }
-
-  return (
-    <Stack spacing={2.5}>
-      <Box>
-        <Typography variant="h5">Add sats with a card</Typography>
-        <Typography color="text.secondary" sx={{ mt: 0.75 }}>
-          Purchases are handled by Satoshi Shop. Peacock will refresh your balance after the payment arrives.
-        </Typography>
-      </Box>
-      {!wallet && <Alert severity="info">The wallet is still starting. Try again in a moment.</Alert>}
-      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.25}>
-        <Button variant="contained" disabled={!wallet || funding} onClick={() => void openPurchase()}>
-          {funding ? 'Opening…' : 'Continue to purchase'}
-        </Button>
-        <Button variant="outlined" disabled={!wallet || funding} onClick={() => void openPurchase(true)}>
-          Check pending purchases
-        </Button>
-      </Stack>
-      <Alert severity="info" variant="outlined">Selling is not available yet, so Peacock does not advertise a sell action.</Alert>
-    </Stack>
-  )
-}
-
 export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
   const { managers, adminOriginator, clients, environment, activeProfile } = useContext(WalletContext)
   const location = useLocation()
   const navigate = useNavigate()
-  const rates = useContext(ExchangeRateContext)
-
   const identityClient = clients.identityClient
   const profile = activeProfile?.identityKey
 
@@ -1087,9 +1033,11 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
   const [returnDraft, setReturnDraft] = useState<{ client: PeerPayClient; sender: string; amount: number }>()
   const draft = returnDraft?.client === peerPay ? returnDraft : undefined
   const tabParam = new URLSearchParams(location.search).get('tab')
-  const activeTab = tabParam === 'receive' || tabParam === 'buy' ? tabParam : 'send'
+  // A saved card-purchase link must never open a payment or suggest paying again.
+  const oldPurchaseLink = tabParam === 'buy'
+  const activeTab = tabParam === 'receive' || oldPurchaseLink ? 'receive' : 'send'
 
-  const syncTabToUrl = useCallback((nextTab: 'send' | 'receive' | 'buy') => {
+  const syncTabToUrl = useCallback((nextTab: 'send' | 'receive') => {
     const params = new URLSearchParams(location.search)
     params.set('tab', nextTab)
     navigate({ pathname: location.pathname, search: `?${params.toString()}` }, { replace: true })
@@ -1241,8 +1189,16 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
           Payments
         </Typography>
         <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>
-          Send to an identity, receive pending payments, or add sats.
+          Send to an identity or receive payments.
         </Typography>
+
+        {oldPurchaseLink && (
+          <Alert role="status" severity="info" sx={{ mb: 2 }}>
+            {environment.chain === 'ttn'
+              ? 'Card purchases are unavailable on TerraTestNet. Only receive test funds here.'
+              : 'Card purchases are no longer available. If you were already charged, keep your receipt and contact support before paying again.'}
+          </Alert>
+        )}
 
         <Paper elevation={2} sx={{ mb: 3 }}>
           <Tabs
@@ -1250,7 +1206,7 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
             sx={{ '& .MuiTab-root': { minWidth: 'min-content', flexBasis: 'auto', px: 0.5, textTransform: 'none' } }}
             value={activeTab}
             onChange={(_, value) => {
-              const nextTab = value as 'send' | 'receive' | 'buy'
+              const nextTab = value as 'send' | 'receive'
               syncTabToUrl(nextTab)
             }}
             indicatorColor="primary"
@@ -1259,7 +1215,6 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
           >
             <Tab label="Send" value="send" />
             <Tab label="Receive" value="receive" />
-            <Tab label="Buy sats" value="buy" />
           </Tabs>
 
           <Box sx={{ p: 3 }}>
@@ -1274,10 +1229,8 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
                 amountToReturn={draft?.amount}
                 identityClient={identityClient}
               />
-            ) : activeTab === 'receive' ? (
-              <ReceivePanel identityKey={identityKey} link={receivingLink(identityKey, environment.chain)} onCopy={copy} copied={copied} />
             ) : (
-              <BuyPanel wallet={walletClientForPeerPay} satoshisPerUSD={rates?.satoshisPerUSD} />
+              <ReceivePanel identityKey={identityKey} link={receivingLink(identityKey, environment.chain)} onCopy={copy} copied={copied} />
             )}
           </Box>
         </Paper>
@@ -1352,7 +1305,7 @@ export default function PeerPayRoute({ defaultRecipient }: PeerPayRouteProps) {
           onClose={() => setSnack((s) => ({ ...s, open: false }))}
           anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
         >
-          <Alert severity={snack.severity} onClose={() => setSnack((s) => ({ ...s, open: false }))} variant="filled" sx={{ width: '100%', '& .MuiIconButton-root': { minWidth: 44, minHeight: 44 } }}>
+          <Alert severity={snack.severity} onClose={() => setSnack((s) => ({ ...s, open: false }))} sx={{ width: '100%', '& .MuiIconButton-root': { minWidth: 44, minHeight: 44 } }}>
             {snack.msg}
           </Alert>
         </Snackbar>
