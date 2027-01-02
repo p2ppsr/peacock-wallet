@@ -22,6 +22,12 @@ server = await createServer({
   resolve: {preserveSymlinks: true, dedupe: ['react', 'react-dom']}
 });
 const allModules = [
+  ['greeter', '/scripts/qa/greeter.mjs', 'runGreeterQA'],
+  ['narrow-greeter', '/scripts/qa/greeter.mjs', 'runGreeterQA'],
+  ['ttn-overview', '/scripts/qa/ttn-overview.mjs', 'runTtnOverviewQA'],
+  ['narrow-ttn-overview', '/scripts/qa/ttn-overview.mjs', 'runTtnOverviewQA'],
+  ['wallet-backup-recovery', '/scripts/qa/wallet-backup-recovery.mjs', 'runWalletBackupRecoveryQA'],
+  ['wallet-portability', '/scripts/qa/wallet-portability.mjs', 'runWalletPortabilityQA'],
   ['lifecycle', '/scripts/qa/session-lifecycle.mjs', 'runSessionLifecycleQA'],
   ['interrupted-logout', '/scripts/qa/session-lifecycle.mjs', 'runInterruptedLogoutQA'],
   ['spending-scope', '/scripts/qa/spending-scope.mjs', 'runSpendingScopeQA'],
@@ -52,8 +58,12 @@ const tauri = () => {
     const browser = await playwright[name].launch({headless: true});
     try {
       for (const [journey, module, exported] of allModules) {
-        // Each probe owns an independent persistent page context and empty database.
-        const context = await browser.newContext({viewport: {width: journey.startsWith('narrow-') ? 390 : 1100, height: 900}});
+        // A persistent, throwaway profile is required to retain Blobs in
+        // WebKit IndexedDB. Private browsing can reject the archive write.
+        const viewport = {width: journey.startsWith('narrow-') ? 390 : 1100, height: 900};
+        const context = journey === 'wallet-portability' && name === 'webkit'
+          ? await playwright.webkit.launchPersistentContext(path.join(work, 'archive-profile'), {headless: true, viewport})
+          : await browser.newContext({viewport});
         try {
           await context.addInitScript(tauri);
           const page = await context.newPage();
@@ -61,6 +71,7 @@ const tauri = () => {
           page.on('pageerror', error => errors.push(error.message));
           await page.route('**/*', route => {
             const url = route.request().url();
+            if (journey === 'wallet-portability' && url.startsWith('blob:' + origin + '/')) return route.continue();
             if (!url.startsWith(origin + '/')) { blocked.push(new URL(url).origin); return route.abort(); }
             if (new URL(url).pathname === '/wallet-qa') return route.fulfill({contentType: 'text/html', body: html});
             return route.continue();
@@ -96,9 +107,19 @@ const tauri = () => {
             });
             await page.exposeFunction('paperTradeKey', key => page.keyboard.press(key));
           }
+          if (journey.endsWith('greeter') || journey.endsWith('ttn-overview')) {
+            const greeter = journey.endsWith('greeter');
+            if (greeter && journey.startsWith('narrow-')) await page.setViewportSize({width: 320, height: 800});
+            await page.exposeFunction(greeter ? 'observeGreeter' : 'observeTtnOverview', async state => {
+              if (output) await page.screenshot({path: path.join(output, `${name}-${journey}-${state}.png`), fullPage: true, animations: 'disabled'});
+            });
+            await page.exposeFunction(greeter ? 'greeterKey' : 'ttnOverviewKey', key => page.keyboard.press(key));
+          }
           await page.goto(origin + '/wallet-qa');
           const result = await page.evaluate(async ({module, exported, journey}) => {
+            if (journey === 'greeter') localStorage.setItem('peacock:wallet-environment:v1', 'mainnet');
             const probe = (await import(module))[exported];
+            if (journey === 'wallet-portability') return probe(() => {});
             return journey.endsWith('recipient-privacy') ? probe({observe: async state => globalThis.observeRecipientState?.(state)}) : journey.endsWith('diagnostics-consent') ? probe({observe: async state => globalThis.observePrivacyState?.(state)}) : journey.endsWith('ecpm-permissions') ? probe({observe: async (_host,state) => globalThis.observeEcpmState?.(state)}) : journey === 'spending-scope' ? probe({observe: async () => globalThis.observeSpendingState?.()}) : journey === 'refresh-before-read' ? probe(async () => {}, true) :
               ['guarded-receipts', 'narrow-receipts'].includes(journey) ? probe(async (_host, state) => globalThis.observeReceiptState?.(state)) : probe();
           }, {module, exported, journey});

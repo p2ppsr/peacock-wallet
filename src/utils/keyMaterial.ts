@@ -1,8 +1,7 @@
-import { Utils } from '@bsv/sdk'
+import { PrivateKey, Utils } from '@bsv/sdk'
 import { Mnemonic } from '@bsv/sdk/compat'
 import {
   getWalletEnvironmentStorageItem,
-  removeWalletEnvironmentStorageItem,
   setWalletEnvironmentStorageItem,
 } from '../config'
 
@@ -64,6 +63,15 @@ export const deriveKeyMaterialFromMnemonic = (
   return { keyHex: Utils.toHex(keyBytes), keyBytes, mnemonic: normalized }
 }
 
+export function readCredential(type: 'phrase' | 'hex', value: string) {
+  const derived = type === 'phrase' ? deriveKeyMaterialFromMnemonic(value) : undefined
+  const keyHex = derived?.keyHex ?? value.trim().toLowerCase()
+  if (!/^[0-9a-f]{64}$/.test(keyHex)) throw new Error('Invalid key format')
+  const keyBytes = derived?.keyBytes ?? Utils.toArray(keyHex, 'hex')
+  if (new PrivateKey(keyBytes, 10, 'be', 'error').isZero()) throw new Error('Invalid key')
+  return { keyHex, keyBytes, mnemonic: derived?.mnemonic ?? mnemonicFromKeyHex(keyHex) }
+}
+
 export const mnemonicFromKeyHex = (keyHex: string): string => {
   const keyBytes = Utils.toArray(keyHex, 'hex')
   return Mnemonic.fromEntropy(keyBytes).toString()
@@ -84,25 +92,18 @@ export const reconcileStoredKeyMaterial = (): { keyHex: string; mnemonic: string
   const storedMnemonic = (getWalletEnvironmentStorageItem('mnemonic12') || '').trim()
   const storedHex = (getWalletEnvironmentStorageItem('primaryKeyHex') || '').trim()
 
-  if (storedMnemonic) {
-    try {
-      const { keyHex, mnemonic } = deriveKeyMaterialFromMnemonic(storedMnemonic)
-      persistKeyMaterial(keyHex, mnemonic)
+  // Recovery is a read. Never rewrite a different key or remove the only
+  // saved phrase after a failed write. Only an explicit sign-in may replace it.
+  try {
+    if (storedMnemonic) {
+      const { keyHex, mnemonic } = readCredential('phrase', storedMnemonic)
+      if (!storedHex || storedHex.toLowerCase() === keyHex) return { keyHex, mnemonic }
+    } else if (storedHex) {
+      const { keyHex, mnemonic } = readCredential('hex', storedHex)
       return { keyHex, mnemonic }
-    } catch (err) {
-      console.error('Failed to derive key from stored mnemonic', err)
-      removeWalletEnvironmentStorageItem('mnemonic12')
     }
+  } catch {
+    // Malformed or inconsistent material stays untouched for recovery.
   }
-
-  if (storedHex) {
-    try {
-      const phrase = persistKeyMaterial(storedHex)
-      return { keyHex: storedHex, mnemonic: phrase }
-    } catch (err) {
-      console.error('Failed to derive mnemonic from stored key', err)
-    }
-  }
-
   return { keyHex: '', mnemonic: '' }
 }

@@ -1,6 +1,6 @@
 import { useState, useContext, useRef, useCallback, useMemo, useEffect } from 'react';
 import { useBreakpoint } from '../../utils/useBreakpoints';
-import { Routes, Route, Navigate } from 'react-router-dom';
+import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import style from '../../navigation/style';
 import {
   Typography,
@@ -11,7 +11,6 @@ import {
   DialogContent,
   DialogTitle,
   Box,
-  Alert,
 } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import OpenInNewIcon from '@mui/icons-material/OpenInNew'
@@ -27,6 +26,7 @@ import DeviceBackupReminder from '../../components/WalletBackups/DeviceBackupRem
 import Settings from './Settings'; // Assuming index.tsx or similar
 import { UserContext } from '../../UserContext';
 import Home from './Home';
+import TestNetworkNotice from './TestNetworkNotice';
 import Transfer from './Transfer';
 // Import the components for the new routes
 // Note: These might still be .jsx files and need refactoring later
@@ -46,6 +46,7 @@ export default function Dashboard() {
   const { pageLoaded } = useContext(UserContext);
   const { activeProfile, environment, storageConfig, storageOperation, walletDataIdentity } = useContext(WalletContext)
   const breakpoints = useBreakpoint();
+  const { search } = useLocation();
   const theme = useTheme();
   const styles = useMemo(() => style(theme, { breakpoints }), [theme, breakpoints]);
   const menuRef = useRef(null);
@@ -108,17 +109,11 @@ export default function Dashboard() {
   }
 
   return (
-    <Box key={profileKey} sx={{ ...styles.content_wrap, marginLeft: getMargin(), transition: 'margin 0.3s ease' }}>
-      <div style={{
-        marginLeft: 0,
-        width: menuOpen ? `calc(100vw - ${getMargin()})` : '100vw',
-        transition: 'width 0.3s ease, margin 0.3s ease'
-      }}>
-        {environment.name !== 'mainnet' && (
-          <Alert severity="warning" variant="filled" sx={{ borderRadius: 0 }}>
-            {environment.name === 'teratestnet' ? 'TerraTestNet' : 'Testnet'} wallet — funds have no mainnet value.
-          </Alert>
-        )}
+    <Box key={profileKey} sx={{ ...styles.content_wrap, display: 'flex', flexDirection: 'column', marginLeft: getMargin(), transition: 'margin 0.3s ease' }}>
+      {/* Stretch to the remaining space, including during drawer transitions.
+          100vw can extend beneath a scrollbar or past a moving sidebar. */}
+      <div style={{ flexShrink: 0, minWidth: 0 }}>
+        <TestNetworkNotice menuOpen={menuOpen} />
         {redirectOpen && (
         <Dialog
           open
@@ -254,7 +249,7 @@ export default function Dashboard() {
         )}
       </div>
       <Menu menuOpen={menuOpen} setMenuOpen={setMenuOpen} menuRef={menuRef} />
-      <Box sx={styles.page_container}>
+      <Box sx={{ ...styles.page_container, minHeight: 0, width: '100%' }}>
         <DeviceBackupReminder config={storageConfig} profile={walletDataIdentity ?? profileKey} network={environment.chain} busy={storageOperation.busy} />
         <Routes>
           <Route
@@ -270,7 +265,7 @@ export default function Dashboard() {
           <Route path='settings' element={<Settings />} />
           <Route path='settings/advanced' element={<Navigate to='/dashboard/settings' replace />} />
           <Route path='feedback' element={<Feedback />} />
-          <Route path='transfer' element={<Navigate to='/dashboard/payments' replace />} />
+          <Route path='transfer' element={<Navigate to={{ pathname: '/dashboard/payments', search }} replace />} />
           <Route path='payments' element={<Transfer />} />
           <Route path='home' element={<Home />} />
           <Route path='' element={<Navigate to='/dashboard/home' replace />} />

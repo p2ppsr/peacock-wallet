@@ -300,7 +300,7 @@ export const onWalletReady = async (
 
       function responseFromError(error: unknown, method: string): { request_id: number; status: number; body: unknown } {
         if (error instanceof WalletSessionError) throw error;
-        console.error(`${method} error:`, error)
+        console.error(`${method} returned a wallet error`)
         return {
           request_id: req.request_id,
           status: 400,

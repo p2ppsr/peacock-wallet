@@ -1,4 +1,6 @@
-import { WalletInterface } from '@bsv/sdk';
+import type { WalletInterface } from '@bsv/sdk';
+import { ACTIVE_WALLET_ENVIRONMENT } from '../../config';
+import { canUseShop } from './shopAvailability';
 import { SatoshiShopClient, type StartShoppingResult } from 'satoshi-shop-client';
 import { Services } from '@bsv/wallet-toolbox-client';
 
@@ -136,9 +138,8 @@ const DEFAULT_FUNDING: ResolvedFundingOptions = {
   postPurchaseText:
     'If you have bought sats, they will arrive shortly. You can then retry your action.',
   cancelText: 'Cancel',
-  satoshiShopUrl: 'https://satoshi-shop.babbage.systems',
-  satoshiShopPubKey:
-    'pk_live_51KT9tpEUx5UhTr4kDuPQBpP5Sy8G5Xd4rsqWTQLVsXAeQGGrKhYZt8JgGCGSgi1NHnOWbxJNfCoMVh3a8F9iCYXf00U0lbWdDC',
+  satoshiShopUrl: '',
+  satoshiShopPubKey: '',
 };
 
 const TOKENS: DesignTokens = {
@@ -712,6 +713,7 @@ export async function showSatoshiShopPendingTransactionsModal(
   if (!IN_BROWSER) return;
 
   const opts = resolveFundingOptions(options);
+  if (!(await canUseShop(ACTIVE_WALLET_ENVIRONMENT, wallet, opts.satoshiShopUrl))) return;
   const shopClient = new SatoshiShopClient(wallet as any, opts.satoshiShopUrl);
 
   await new Promise<void>((resolve) => {
@@ -869,8 +871,10 @@ export async function showSatoshiShopPendingTransactionsModal(
           return;
         }
 
+        // Never erase a stored status while checking an existing purchase.
+        const known = new Set(loadPurchaseHistory().map(entry => entry.reference));
         for (const ref of pendingRefs) {
-          upsertPurchaseHistory({ reference: ref, status: 'unknown' });
+          if (!known.has(ref)) upsertPurchaseHistory({ reference: ref, status: 'unknown' });
         }
 
         const all = loadPurchaseHistory();
@@ -956,6 +960,8 @@ export async function showSatoshiShopFundingModal(
   const shouldAutoRetry = satoshisNeeded > 0;
 
   const opts = resolveFundingOptions(options);
+  if (!opts.satoshiShopPubKey.trim() ||
+      !(await canUseShop(ACTIVE_WALLET_ENVIRONMENT, wallet, opts.satoshiShopUrl))) return 'cancel';
   const shopClient = new SatoshiShopClient(wallet as any, opts.satoshiShopUrl);
 
   return await new Promise<'cancel' | 'retry'>((resolve) => {

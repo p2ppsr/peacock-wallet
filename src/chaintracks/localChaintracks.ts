@@ -1,5 +1,6 @@
 import type { ChainTracker } from '@bsv/sdk';
 import {
+  ChaintracksFetch,
   ChaintracksServiceClient,
   FixedWindowBulkFileDownloadBudget,
   LocalChainTracker,
@@ -15,6 +16,7 @@ import {
   type ChaintracksInfoApi,
   type HeaderListener,
   type ReorgListener,
+  type WocGetHeadersHeader,
 } from '@bsv/wallet-toolbox-client';
 
 export type ChaintracksMode = 'local-primary' | 'remote-only';
@@ -58,6 +60,13 @@ const errorMessage = (error: unknown): string =>
 
 class WhatsOnChainReference implements ChaintracksClientApi {
   private readonly service: WhatsOnChainServices;
+  private readonly headerFetch = new ChaintracksFetch({
+    maxRetries: 0,
+    maxResponseBytes: 16 * 1024,
+    timeoutMsecs: 10_000,
+  });
+  private readonly pending = new Map<number, Promise<BlockHeader>>();
+  private nextHeaderRequest = 0;
 
   constructor(readonly chain: 'main' | 'test') {
     this.service = new WhatsOnChainServices(
@@ -68,7 +77,8 @@ class WhatsOnChainReference implements ChaintracksClientApi {
   currentHeight = async (): Promise<number> => await this.getPresentHeight();
 
   async isValidRootForHeight(root: string, height: number): Promise<boolean> {
-    return (await this.findHeaderForHeight(height))?.merkleRoot === root;
+    if (typeof root !== 'string' || !/^[a-f0-9]{64}$/i.test(root)) return false;
+    return (await this.findHeaderForHeight(height))?.merkleRoot === root.toLowerCase();
   }
 
   async getChain(): Promise<Chain> {
@@ -108,8 +118,32 @@ class WhatsOnChainReference implements ChaintracksClientApi {
   }
 
   async findHeaderForHeight(height: number): Promise<BlockHeader | undefined> {
-    const header = (await this.service.getHeaders()).find((candidate) => candidate.height === height);
-    return header == null ? undefined : wocGetHeadersHeaderToBlockHeader(header);
+    if (!Number.isSafeInteger(height) || height < 0 || height > 0x7fffffff) return undefined;
+    const pending = this.pending.get(height);
+    if (pending) return pending;
+    const lookup = this.fetchHeader(height);
+    this.pending.set(height, lookup);
+    try {
+      return await lookup;
+    } finally {
+      this.pending.delete(height);
+    }
+  }
+
+  private async fetchHeader(height: number): Promise<BlockHeader> {
+    // /block/headers is only the latest ten blocks. Query the SDK's single-height
+    // route and retain the toolbox's header hash and proof-of-work checks.
+    const now = Date.now();
+    const start = Math.max(now, this.nextHeaderRequest);
+    this.nextHeaderRequest = start + (this.service.options.minRequestIntervalMsecs ?? 350);
+    if (start > now) await new Promise((resolve) => setTimeout(resolve, start - now));
+    const header = await this.headerFetch.fetchJson<WocGetHeadersHeader>(
+      `https://api.whatsonchain.com/v1/bsv/${this.chain}/block/${height}/header`
+    );
+    if (header?.height !== height || !Number.isSafeInteger(header.confirmations) || header.confirmations < 1) {
+      throw new Error('WhatsOnChain did not return an active header at the requested height.');
+    }
+    return wocGetHeadersHeaderToBlockHeader(header);
   }
 
   async findHeaderForBlockHash(hash: string): Promise<BlockHeader | undefined> {
