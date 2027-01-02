@@ -22,6 +22,7 @@ server = await createServer({
   resolve: {preserveSymlinks: true, dedupe: ['react', 'react-dom']}
 });
 const allModules = [
+  ['payment-balance', '/scripts/qa/payment-balance.mjs', 'runPaymentBalanceQA'],
   ['greeter', '/scripts/qa/greeter.mjs', 'runGreeterQA'],
   ['narrow-greeter', '/scripts/qa/greeter.mjs', 'runGreeterQA'],
   ['ttn-overview', '/scripts/qa/ttn-overview.mjs', 'runTtnOverviewQA'],
@@ -42,6 +43,10 @@ const allModules = [
   ['activity-states', '/scripts/qa/activity-status.mjs', 'runActivityStatusQA'],
   ['papertrade-visit', '/scripts/qa/papertrade-visit.mjs', 'runPaperTradeVisitQA'],
   ['narrow-papertrade-visit', '/scripts/qa/papertrade-visit.mjs', 'runPaperTradeVisitQA'],
+  ['todo-visit', '/scripts/qa/todo-visit.mjs', 'runTodoVisitQA'],
+  ['narrow-todo-visit', '/scripts/qa/todo-visit.mjs', 'runTodoVisitQA'],
+  ['socialcert-visit', '/scripts/qa/socialcert-visit.mjs', 'runSocialCertVisitQA'],
+  ['narrow-socialcert-visit', '/scripts/qa/socialcert-visit.mjs', 'runSocialCertVisitQA'],
   ['recipient-privacy', '/scripts/qa/recipient-privacy.mjs', 'runRecipientPrivacyQA'],
   ['narrow-recipient-privacy', '/scripts/qa/recipient-privacy.mjs', 'runRecipientPrivacyQA']
 ];
@@ -81,6 +86,11 @@ const tauri = () => {
               if (state === 'needs-details') await page.screenshot({path: path.join(output, `${name}-${journey}-needs-details.png`), fullPage: true});
             });
           }
+          if (output && journey === 'payment-balance') {
+            await page.exposeFunction('observeBalance', async state => {
+              await page.screenshot({path: path.join(output, `${name}-balance-${state}.png`), clip: { x: 0, y: 0, width: 270, height: 255 }});
+            });
+          }
           if (output && journey === 'spending-scope') {
             await page.exposeFunction('observeSpendingState', async () => {
               await page.screenshot({path: path.join(output, `${name}-spending-current-scope.png`), fullPage: true});
@@ -101,11 +111,16 @@ const tauri = () => {
               await page.screenshot({path: path.join(output, `${name}-${journey}-${state}.png`), fullPage: true});
             });
           }
-          if (journey.endsWith('papertrade-visit')) {
-            await page.exposeFunction('observePaperTrade', async state => {
+          const visit = {
+            'todo-visit': ['observeTodo', 'todoKey'],
+            'papertrade-visit': ['observePaperTrade', 'paperTradeKey'],
+            'socialcert-visit': ['observeSocialCert', 'socialCertKey']
+          }[journey.replace(/^narrow-/, '')];
+          if (visit) {
+            await page.exposeFunction(visit[0], async state => {
               if (output) await page.screenshot({path: path.join(output, `${name}-${journey}-${state}.png`), animations: 'disabled'});
             });
-            await page.exposeFunction('paperTradeKey', key => page.keyboard.press(key));
+            await page.exposeFunction(visit[1], key => page.keyboard.press(key));
           }
           if (journey.endsWith('greeter') || journey.endsWith('ttn-overview')) {
             const greeter = journey.endsWith('greeter');

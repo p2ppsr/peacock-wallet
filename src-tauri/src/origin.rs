@@ -84,7 +84,11 @@ pub fn parse_bridge_origin(headers: &HeaderMap) -> Result<String, OriginError> {
     let hostname = authority.split(':').next().ok_or(OriginError::Invalid)?;
     if matches!(
         hostname,
-        "papertrade.metanet.app" | "staging-papertrade.metanet.app"
+        "papertrade.metanet.app"
+            | "staging-papertrade.metanet.app"
+            | "todo.metanet.app"
+            | "staging-todo.metanet.app"
+            | "staging.socialcert.net"
     ) {
         let expected = format!("https://{}", hostname);
         if browser_origin != Some(expected.as_str())
@@ -108,8 +112,14 @@ mod tests {
     }
 
     #[test]
-    fn papertrade_requires_exact_https_origin() {
-        for host in ["papertrade.metanet.app", "staging-papertrade.metanet.app"] {
+    fn free_visits_require_exact_https_origin() {
+        for host in [
+            "papertrade.metanet.app",
+            "staging-papertrade.metanet.app",
+            "todo.metanet.app",
+            "staging-todo.metanet.app",
+            "staging.socialcert.net",
+        ] {
             let https = format!("https://{}", host);
             assert_eq!(parse("origin", &https), Ok(host.to_string()));
             for value in [

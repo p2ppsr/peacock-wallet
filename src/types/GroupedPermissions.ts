@@ -50,7 +50,7 @@ export interface CounterpartyPermissionRequest {
 
 export interface GroupPermissionRequest {
   permissionsManager?: WalletPermissionsManager;
-  visitKind?: 'papertrade';
+  visitKind?: 'papertrade' | 'todo' | 'socialcert';
   allowFreeVisit?: () => Promise<void>;
   requestID: string;
   originator: string;

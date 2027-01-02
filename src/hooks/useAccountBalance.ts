@@ -1,7 +1,8 @@
-import { useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { WalletContext } from '../WalletContext'
 import { loadAccountBalance } from '../utils/loadAccountBalance'
 import { WALLET_BALANCE_UPDATED_EVENT } from '../walletBalanceEvents'
+import { balanceActivity, subscribeToBalanceActivity } from '../walletBalanceActivity'
 
 const MIN_FOCUS_REFRESH_MS = 5_000
 
@@ -24,6 +25,9 @@ export function useAccountBalance(enabled: boolean = true) {
   const [error, setError] = useState('')
   const [balanceOwner, setBalanceOwner] = useState(wallet)
   const [lastIdleBalance, setLastIdleBalance] = useState<number | null>(null)
+  const activity = useSyncExternalStore(subscribeToBalanceActivity, () => balanceActivity(wallet))
+  const [observed, setObserved] = useState(activity)
+  const waiting = activity.pending > 0 && !activity.delayed
   const refreshAgainRef = useRef(false)
   const previousWalletRef = useRef(wallet)
   const lastFetchAtRef = useRef(0)
@@ -31,7 +35,7 @@ export function useAccountBalance(enabled: boolean = true) {
   const fetchingRef = useRef(false)
 
   const refresh = useCallback(async (): Promise<void> => {
-    if (switching || interrupted || !enabled || !wallet || !adminOriginator) {
+    if (switching || interrupted || waiting || !enabled || !wallet || !adminOriginator || activity !== balanceActivity(wallet)) {
       setLoading(false)
       return
     }
@@ -42,20 +46,31 @@ export function useAccountBalance(enabled: boolean = true) {
     const startedDuring = requestState.current
     lastFetchAtRef.current = Date.now()
 
+    let timer: ReturnType<typeof setTimeout> | undefined
     try {
       // The storage balance operation returns a satoshi total without paging
       // every output. In particular, an empty page cannot start an endless
       // listOutputs loop when a reported count is stale or inconsistent.
-      const nextBalance = await loadAccountBalance(wallet, adminOriginator)
-      if (generation !== generationRef.current || refreshAgainRef.current) return
-      if (!startedDuring.open && startedDuring === requestState.current) setLastIdleBalance(nextBalance)
+      const nextBalance = await Promise.race([
+        loadAccountBalance(wallet, adminOriginator),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Balance check timed out')), 15_000)
+        })
+      ])
+      if (generation !== generationRef.current || refreshAgainRef.current || activity !== balanceActivity(wallet)) return
+      setObserved(activity)
+      if (!activity.pending && !startedDuring.open && startedDuring === requestState.current) setLastIdleBalance(nextBalance)
       setBalanceOwner(wallet)
       setBalance(nextBalance)
       setError('')
     } catch {
-      if (generation === generationRef.current) setError('Could not refresh the balance. Try again.')
+      if (generation === generationRef.current && activity === balanceActivity(wallet)) {
+        setObserved(activity)
+        setError('Could not refresh the balance. Try again.')
+      }
       // Keep the last known balance for this profile on error.
     } finally {
+      clearTimeout(timer)
       if (generation === generationRef.current) {
         fetchingRef.current = false
         setLoading(false)
@@ -65,7 +80,7 @@ export function useAccountBalance(enabled: boolean = true) {
         }
       }
     }
-  }, [enabled, wallet, adminOriginator, switching, interrupted, managers?.storageManager])
+  }, [enabled, wallet, adminOriginator, switching, interrupted, managers?.storageManager, waiting, activity])
 
   useEffect(() => {
     if (previousWalletRef.current !== wallet) {
@@ -110,12 +125,15 @@ export function useAccountBalance(enabled: boolean = true) {
   }, [requestOpen, refresh])
 
   const visibleBalance = balanceOwner === wallet ? balance : null
+  const updating = enabled && !!wallet && !!adminOriginator && !switching && !interrupted && (waiting || observed !== activity)
   const status = switching || interrupted
     ? (switching ? 'Checking wallet locations…' : 'Reopen Peacock to verify your wallet location.')
+    : updating ? ''
+    : activity.delayed && !error ? 'An unfinished request may still reserve funds.'
     : loading && !requestOpen && !error
     ? 'Still checking…'
     : balanceStatus(visibleBalance, lastIdleBalance, requestOpen, Boolean(error))
-  return { balance: visibleBalance, loading, error, refresh, status, paused: switching || interrupted }
+  return { balance: visibleBalance, loading, error: updating ? '' : error, refresh, status, updating, delayed: activity.delayed, paused: switching || interrupted }
 }
 
 /** A storage observation can establish availability, but cannot identify a particular reservation. */

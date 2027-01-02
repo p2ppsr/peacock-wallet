@@ -103,6 +103,33 @@ export async function runSessionLifecycleQA(interruptPrimaryChange = false) {
     if (!interruptPrimaryChange) {
       // Drive the actual provider and the installed Toolbox. All storage is
       // disposable. Only the permission checks run, never an action or payment.
+      const todo = 'staging-todo.metanet.app';
+      const todoURL = 'https://' + todo + '/manifest.json';
+      const taskGroup = {
+        description: 'Use your wallet to save, read and complete private tasks.',
+        protocolPermissions: [{protocolID: [0, 'todo list'], counterparty: 'self',
+          description: 'Encrypt your tasks and open them when you return.'}],
+        basketAccess: [{basket: 'todo tokens', description: 'Save tasks and read your task list.'}],
+        certificateAccess: []
+      };
+      globalThis.fetch = async input => {
+        if (String(input?.url ?? input) !== todoURL) throw Error('Unexpected network request in ToDo review');
+        const response = Response.json({metanet: {groupPermissions: taskGroup}, babbage: {groupPermissions: taskGroup}});
+        Object.defineProperty(response, 'url', {value: todoURL});
+        return response;
+      };
+      const accessTask = usageType => initial.ensureBasketAccess({originator: todo, basket: 'todo tokens', usageType});
+      const tasks = accessTask('listing').catch(() => false);
+      await wait(() => current.groupPermissionRequests.length === 1, 'ToDo opens a visit through the real wallet provider');
+      const taskVisit = current.groupPermissionRequests[0];
+      check(taskVisit.permissionsManager === initial && taskVisit.visitKind === 'todo' && taskVisit.allowFreeVisit,
+        'Only the active TTN manager can offer the ToDo session');
+      await taskVisit.allowFreeVisit();
+      current.advanceGroupQueue(taskVisit.requestID);
+      check(await tasks && await accessTask('insertion'), 'One ToDo visit releases both listing and insertion');
+      await wait(() => current.groupPermissionRequests.length === 0, 'ToDo visit leaves no queued group');
+      check(initial.listSessionPermissions().some(grant => grant.request.originator === todo && grant.request.type === 'basket'),
+        'The ToDo visit is scoped to this published manager');
       const app='staging-papertrade.metanet.app';
       const url='https://'+app+'/manifest.json';
       const manifest={protocolPermissions:[
@@ -178,6 +205,7 @@ export async function runSessionLifecycleQA(interruptPrimaryChange = false) {
       check(current.managers.permissionsManager !== initial && reopened.underlying === current.managers.permissionsManager, 'Reopen installs a fresh permission manager without reviving the retired one');
       mountedStorage = current.managers.storageManager.getActive();openedStores.add(mountedStorage);
     } else await current.logout();
+    if (!interruptPrimaryChange) check(initial.listSessionPermissions().length === 0, 'Logout clears the temporary ToDo permission');
     finishModuleConsent();
     const moduleResult=await moduleOutcome;
     check(!moduleResult.published&&moduleResult.error?.includes('wallet session changed'),'Logout refuses an ECPM result whose permission approval resumed in an older wallet generation');

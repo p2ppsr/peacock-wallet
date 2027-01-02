@@ -1,4 +1,4 @@
-import { isPaperTradeOrigin } from './paperTradeOrigin'
+import { visitAppName } from './paperTradeOrigin'
 
 export const INTERNAL_ADMIN_ORIGINATOR = 'metanet-client.wallet.internal'
 export const LEGACY_ADMIN_ORIGINATOR = 'admin.com'
@@ -113,11 +113,12 @@ export function parseBridgeOrigin(headers: NormalizedHeaders): string {
   const rawOriginator = headers.originator
   if (!rawOrigin && !rawOriginator) throw new WalletBridgeOriginError(ORIGIN_REQUIRED, 'Origin header is required')
   const host = rawOrigin ? normalizeOriginValue(rawOrigin, 'Invalid Origin header') : normalizeBridgeOriginatorValue(rawOriginator)
-  // A reader visit belongs to one HTTPS origin. Do not share it with an
+  // A free visit belongs to one HTTPS origin. Do not share it with an
   // insecure page or a host-only Originator claim after host normalization.
   const hostname = host.split(':', 1)[0]
-  if (isPaperTradeOrigin(hostname) && rawOrigin !== `https://${hostname}`) {
-    throw new WalletBridgeOriginError(INVALID_ORIGIN, 'Open PaperTrade over HTTPS.')
+  const app = visitAppName(hostname)
+  if (app && rawOrigin !== `https://${hostname}`) {
+    throw new WalletBridgeOriginError(INVALID_ORIGIN, `Open ${app} over HTTPS.`)
   }
   return host
 }

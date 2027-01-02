@@ -1,5 +1,5 @@
 import { requestSpendingLimit } from '../spendingLimitRequest'
-import { isPaperTradeOrigin } from '../paperTradeOrigin'
+import { visitAppName } from '../paperTradeOrigin'
 import { currentFeeDecision, PermissionFeeCancelled, verifySavedLimit } from '../permissionFeeConsent';
 import {
   Dialog, DialogTitle, DialogContent, DialogContentText,
@@ -32,7 +32,7 @@ export const SpendingAuthorizationList: FC<Props> = ({
 }) => {
   const { managers, spendingRequests, settings, activeProfile, environment } = useContext(WalletContext);
   const rates = useContext(ExchangeRateContext);
-  const perPaymentOnly = isPaperTradeOrigin(app)
+  const perPaymentOnly = visitAppName(app)
 
   // --------------------------------------------------------------------------
   //   STATE
@@ -344,7 +344,7 @@ export const SpendingAuthorizationList: FC<Props> = ({
   }
 
   if (perPaymentOnly && !authorization) {
-    return <Typography role="status">Monthly limits aren’t available for PaperTrade.</Typography>
+    return <Typography role="status">Monthly limits aren’t available for {perPaymentOnly}.</Typography>
   }
 
   const editor = perPaymentOnly ? null : (
@@ -383,7 +383,7 @@ export const SpendingAuthorizationList: FC<Props> = ({
         <DialogContent>
           <DialogContentText>
             {perPaymentOnly
-              ? 'This removes the old limit. You’ll still approve each PaperTrade payment separately.'
+              ? `This removes the old limit. You’ll still approve each ${perPaymentOnly} payment separately.`
               : 'You can re-authorise spending the next time you use this app.'}
           </DialogContentText>
         </DialogContent>

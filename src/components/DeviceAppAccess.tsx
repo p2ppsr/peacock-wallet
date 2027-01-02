@@ -2,9 +2,9 @@ import { useEffect, useState } from 'react'
 import { Button, Stack, Typography } from '@mui/material'
 import { isAppPaused, setAppPaused } from '../deviceAppAccess'
 
-interface Props { origin: string }
+interface Props { origin: string, onPause?: () => void }
 
-export function DeviceAppAccess({ origin }: Props) {
+export function DeviceAppAccess({ origin, onPause }: Props) {
   const [paused, setPaused] = useState<boolean | undefined>()
   const [message, setMessage] = useState('')
   useEffect(() => {
@@ -19,6 +19,7 @@ export function DeviceAppAccess({ origin }: Props) {
   const toggle = () => {
     try {
       setAppPaused(localStorage, origin, !paused)
+      if (!paused) onPause?.()
       setPaused(!paused)
       setMessage(paused ? 'Requests can reach this wallet again.' : 'New requests from this app are paused across all profiles and networks here.')
     } catch {

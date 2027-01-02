@@ -59,7 +59,7 @@ type GroupRequest = WalletContextValue['groupPermissionRequests'][number]
 
 // A short visit has its own decision. It cannot fall through to the generic
 // saved-permissions or spending-limit controls, even after a profile switch.
-const PaperTradeVisitDialog = ({ request }: { request: GroupRequest }) => {
+const FreeVisitDialog = ({ request }: { request: GroupRequest }) => {
   const { managers, activeProfile, network, environment, advanceGroupQueue } = useContext(WalletContext)
   const { groupPermissionModalOpen } = useContext(UserContext)
   const scope = JSON.stringify([network, environment?.chain, activeProfile?.id, activeProfile?.identityKey])
@@ -71,15 +71,19 @@ const PaperTradeVisitDialog = ({ request }: { request: GroupRequest }) => {
   const [busy, setBusy] = useState(false)
   const description = useId()
 
-  const decide = async (allow: boolean) => {
+  const todo = request.visitKind === 'todo'
+  const socialCert = request.visitKind === 'socialcert'
+  const app = todo ? 'ToDo' : socialCert ? 'SocialCert' : 'PaperTrade'
+  const decide = async (allow: boolean | 'ask') => {
     if (inProgress.current || (allow && changed)) return
     inProgress.current = true
     setBusy(true)
     try {
-      if (allow && request.allowFreeVisit) await request.allowFreeVisit()
+      if (allow === 'ask') await manager?.dismissGroupedPermission(owner.request.requestID)
+      else if (allow && request.allowFreeVisit) await request.allowFreeVisit()
       else await manager?.denyGroupedPermission(owner.request.requestID)
     } catch {
-      toast.error('This visit ended. Open PaperTrade again to continue.')
+      toast.error(`This visit ended. Open ${app} again to continue.`)
     } finally {
       advanceGroupQueue(owner.request.requestID)
     }
@@ -88,7 +92,7 @@ const PaperTradeVisitDialog = ({ request }: { request: GroupRequest }) => {
   return (
     <CustomDialog
       open={groupPermissionModalOpen}
-      title="Allow PaperTrade?"
+      title={socialCert ? 'Connect to SocialCert?' : `Allow ${app}?`}
       onClose={() => void decide(false)}
       aria-describedby={description}
     >
@@ -97,12 +101,14 @@ const PaperTradeVisitDialog = ({ request }: { request: GroupRequest }) => {
           {request.originator}
         </Typography>
         {changed ? (
-          <Typography role="alert">Your wallet changed. Open PaperTrade again to check access.</Typography>
+          <Typography role="alert">Your wallet changed. Open {app} again to check access.</Typography>
         ) : (
           <>
-            <Typography sx={{ mb: 0.5, lineHeight: 1.35 }}>Profile access ends in 5 minutes. No charge.</Typography>
+            <Typography sx={{ mb: 0.5, lineHeight: 1.35 }}>{socialCert ? 'Use your wallet identity to verify your email.' : todo ? 'Access is free for 5 minutes.' : 'Profile access ends in 5 minutes. No charge.'}</Typography>
             <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.35 }}>
-              PaperTrade can recognize this profile and check which pages you’ve unlocked. Each payment needs your approval.
+              {socialCert ? 'Free for 5 minutes. Saving or paying needs approval.' : todo
+                ? 'ToDo can read and save tasks in this profile. You approve each task fee separately.'
+                : 'PaperTrade can recognize this profile and check which pages you’ve unlocked. Each payment needs your approval.'}
             </Typography>
           </>
         )}
@@ -116,6 +122,11 @@ const PaperTradeVisitDialog = ({ request }: { request: GroupRequest }) => {
             Allow this visit
           </Button>
         )}
+        {todo && !changed && (
+          <Button variant="text" sx={{ ...permissionButton, gridColumn: '1 / -1' }} disabled={busy} onClick={() => void decide('ask')}>
+            Ask each time
+          </Button>
+        )}
       </Box>
     </CustomDialog>
   )
@@ -123,8 +134,8 @@ const PaperTradeVisitDialog = ({ request }: { request: GroupRequest }) => {
 
 const GroupPermissionHandler = () => {
   const request = useContext(WalletContext).groupPermissionRequests[0]
-  return request?.visitKind === 'papertrade'
-    ? <PaperTradeVisitDialog key={request.requestID} request={request} />
+  return request?.visitKind
+    ? <FreeVisitDialog key={request.requestID} request={request} />
     : <StandardGroupPermissionHandler />
 }
 
