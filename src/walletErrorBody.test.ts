@@ -190,3 +190,9 @@ it('reserves a refusal with inherited evidence without evaluating the evidence',
 it('rejects an inconsistent shortfall before SDK serialization', () => {
   expect(walletErrorBody(new sdk.WERR_INSUFFICIENT_FUNDS(5, 6))).toMatchObject({code: 'WALLET_ACTION_OUTCOME_UNKNOWN'})
 })
+
+it('keeps an inactive store distinguishable from a payment in doubt', async () => {
+  const body = walletErrorBody(new sdk.WERR_NOT_ACTIVE())
+  const client = new HTTPWalletJSON('example.com', undefined, async () => Response.json(body, {status: 400}))
+  await expect(client.listActions({ labels: ['payment receipt'] })).rejects.toMatchObject({ code: 'WERR_NOT_ACTIVE' })
+})

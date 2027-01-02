@@ -37,7 +37,7 @@ function inspect(error: unknown): WalletRefusalOutcome | undefined {
   if (!funds && !denied && (name === 'WERR_REVIEW_ACTIONS' || name === 'WERR_INVALID_PARAMETER')) return undefined
   if (!funds && !denied) {
     const inheritedAccessor = ['code', 'name', 'permissionDenied'].some(key => { const descriptor = field(error, key); return descriptor && !('value' in descriptor) })
-    return inheritedAccessor && (outcomeFields.some(key => field(error, key)) || Reflect.ownKeys(error).some(key => typeof key !== 'string' || !ordinaryFields.has(key))) ? { ...outcome } : undefined
+    return inheritedAccessor && (outcomeFields.some(key => field(error, key)) || Reflect.ownKeys(error).some(key => typeof key !== 'string' || (!ordinaryFields.has(key) && !(key === 'details' && Object.getOwnPropertyDescriptor(error, key)?.value === undefined && 'value' in Object.getOwnPropertyDescriptor(error, key)!)))) ? { ...outcome } : undefined
   }
   if (funds && denied) return { ...outcome }
   if (!['code', 'name', 'permissionDenied'].some(key => Object.getOwnPropertyDescriptor(error, key) !== undefined)) return { ...outcome }
