@@ -9,10 +9,9 @@ export function walletErrorBody(error: unknown): Record<string, unknown> {
     // A plain refusal keeps the published client's user-facing message.
     return { code: 'WALLET_PERMISSION_DENIED', message: error.message };
   }
-  const json = WalletError.unknownToJson(error);
   let body: Record<string, unknown>;
   try {
-    body = JSON.parse(json);
+    body = JSON.parse(WalletError.unknownToJson(error));
   } catch {
     body = {
       message: error instanceof Error ? error.message : String(error)
@@ -29,6 +28,15 @@ export function walletErrorBody(error: unknown): Record<string, unknown> {
       }
     }
   }
+
+  // The published SDK only accepts numeric codes in typed HTTP envelopes.
+  // Preserve an explicit refusal on a plain error. The message alone cannot
+  // distinguish a cancelled payment from an unknown submission outcome.
+  const code = (error as { code?: unknown } | null)?.code;
+  if (body.code == null && typeof code === 'string' && code.length > 0) {
+    body.code = code;
+  }
+  if (!Number.isSafeInteger(body.code)) delete body.isError;
 
   const message = typeof body.message === 'string'
     ? body.message
