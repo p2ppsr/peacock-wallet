@@ -125,8 +125,31 @@ describe('PaperTrade visit recovery on the published permission manager', () => 
     expect(closed.wallet.getPublicKey).not.toHaveBeenCalled()
   })
 
-  it('rejects an unrelated operation before it can open, join or reuse a reader visit', async () => {
-    const wrongUse = { ...reader, keyID: 'reader', plaintext: [1] }
+  it('does not extend level-1 identity access to encryption when a non-self counterparty is supplied', async () => {
+    const { wallet, permissions } = fixture()
+    let reviewedGroups = 0
+    permissions.bindCallback('onGroupedPermissionRequested', async request => {
+      const offer = await permissions.preparePaperTradeReadingOffer(request.requestID, originator, request.permissions)
+      expect(offer).toBeDefined()
+      reviewedGroups++
+      await offer!.allow()
+    })
+    permissions.bindCallback('onProtocolPermissionRequested', async request => {
+      await permissions.denyPermission(request.requestID)
+    })
+    const outcome = await permissions.encrypt({ ...identity, counterparty: peer, keyID: 'identity-boundary', plaintext: [7] }, originator).then(
+      result => ({ result, error: undefined as unknown }),
+      (error: unknown) => ({ result: undefined as { ciphertext: number[] } | undefined, error })
+    )
+    expect(outcome, `Explicitly reviewed groups=${reviewedGroups}`).toMatchObject({ error: expect.anything() })
+    expect(wallet.encrypt).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { kind: 'reader', protocol: reader },
+    { kind: 'identity', protocol: { ...identity, counterparty: peer } }
+  ])('rejects an unrelated $kind operation before it can open, join or reuse a reader visit', async ({ protocol }) => {
+    const wrongUse = { ...protocol, keyID: 'reader', plaintext: [1] }
     const unopened = fixture()
     unopened.permissions.bindCallback('onGroupedPermissionRequested', async request => {
       const offer = await unopened.permissions.preparePaperTradeReadingOffer(request.requestID, originator, request.permissions)
