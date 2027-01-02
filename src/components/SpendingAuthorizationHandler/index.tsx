@@ -1,3 +1,4 @@
+import { isPaperTradeOrigin } from '../../paperTradeOrigin'
 import { spendingLimitAction } from '../../spendingLimitRequest'
 import { toast } from 'react-toastify'
 import { currentFeeDecision, PermissionFeeCancelled, verifySavedLimit } from '../../permissionFeeConsent'
@@ -33,7 +34,10 @@ const SpendingAuthorizationHandler: React.FC = () => {
   const test = environment?.chain === 'ttn'
   const [showLineItems, setShowLineItems] = useState(false)
   const currentPerm = spendingRequests[0]
-  const edit = spendingLimitAction(managers.permissionsManager, currentPerm)
+  const paperTrade = isPaperTradeOrigin(currentPerm?.originator)
+  const owner = currentPerm?.permissionsManager ?? managers.permissionsManager
+  const changed = owner !== managers.permissionsManager
+  const edit = paperTrade ? undefined : spendingLimitAction(managers.permissionsManager, currentPerm)
   const isSpendingLimitIncrease = edit === 'increase'
   const isCreateSpendingLimit = edit === 'create'
   const fromEditor = isSpendingLimitIncrease || isCreateSpendingLimit
@@ -52,20 +56,25 @@ const SpendingAuthorizationHandler: React.FC = () => {
     }
   }, [expired, id, managers.permissionsManager])
 
-  const handleCancel = () => {
-    if (decisionInProgress.current) return
-    if (spendingRequests.length > 0) {
-      managers.permissionsManager!.denyPermission(spendingRequests[0].requestID)
+  const handleCancel = async () => {
+    if (decisionInProgress.current || !currentPerm) return
+    decisionInProgress.current = true
+    try {
+      await owner?.denyPermission(currentPerm.requestID)
+    } catch {
+      if (!changed) toast.error('This payment request has ended. Check Activity before trying again.')
+    } finally {
+      decisionInProgress.current = false
+      advanceSpendingQueue(currentPerm.requestID)
     }
-    advanceSpendingQueue()
   }
 
   const decisionInProgress = useRef(false)
   const handleGrant = async ({ singular = true, amount }: { singular?: boolean, amount?: number }) => {
     const request = spendingRequests[0]
     const pm = managers.permissionsManager
-    if (expired || !request || !pm || decisionInProgress.current || !validSats(request.authorizationAmount)) return
-    if (!singular && !validSats(amount)) return
+    if (changed || expired || !request || !pm || decisionInProgress.current || !validSats(request.authorizationAmount)) return
+    if (!singular && (paperTrade || !validSats(amount))) return
     decisionInProgress.current = true
     try {
       await pm.grantPermission({ requestID: request.requestID, ephemeral: singular, amount })
@@ -79,7 +88,7 @@ const SpendingAuthorizationHandler: React.FC = () => {
       advanceSpendingQueue(request.requestID)
     } catch (error) {
       if (error instanceof PermissionFeeCancelled) return
-      toast.error('Couldn’t confirm the outcome. Check Activity and the app’s saved limit before trying again.')
+      toast.error(paperTrade ? 'Check Activity before trying again. This payment could not be confirmed.' : 'Couldn’t confirm the outcome. Check Activity and the app’s saved limit before trying again.')
       advanceSpendingQueue(request.requestID)
     } finally {
       decisionInProgress.current = false
@@ -91,12 +100,21 @@ const SpendingAuthorizationHandler: React.FC = () => {
     return null
   }
 
+  if (changed) {
+    return (
+      <CustomDialog open={spendingAuthorizationModalOpen} title="Your wallet changed" onClose={handleCancel}>
+        <Typography role="alert">Return to the app to review the request again.</Typography>
+        <Button variant="outlined" sx={permissionButton} onClick={handleCancel}>Close</Button>
+      </CustomDialog>
+    )
+  }
+
   const requested = currentPerm.authorizationAmount
   const valid = validSats(requested) && !expired
   const display = expired ? 'The rate or currency changed. Decline and enter the limit again.' :
     valid ? exactSats(requested, test) : 'Amount unavailable'
   const usd = walletUnit('USD', rates, false)
-  const suggested = !test && valid && usd.available
+  const suggested = !paperTrade && !test && valid && usd.available
     ? ['5', '10', '20', '50'].map(text => usd.parse(text).satoshis)
       .find(amount => validSats(amount) && amount >= requested && amount > currentPerm.amountPreviouslyAuthorized)
     : undefined
@@ -104,16 +122,22 @@ const SpendingAuthorizationHandler: React.FC = () => {
   return (
     <CustomDialog
       open={spendingAuthorizationModalOpen}
-      title="Permission needed"
+      title={paperTrade ? 'Approve this PaperTrade payment?' : 'Permission needed'}
+      onClose={paperTrade ? handleCancel : undefined}
     >
-      <DialogContent sx={{ pt: 0, px: 0, flex: 'none', overflow: 'visible' }}>
+      <DialogContent sx={{ pt: paperTrade ? 1 : 0, px: 0, flex: 'none', overflow: 'visible' }}>
         <Stack spacing={2}>
-          <PermissionHeader
+          {paperTrade ? (
+            <Box sx={{ overflowWrap: 'anywhere' }}>
+              <Typography component="p" variant="caption" color="text.secondary">{currentPerm.originator}</Typography>
+              {currentPerm.description && <Typography sx={{ mt: 1, textWrap: 'pretty' }}>{currentPerm.description}</Typography>}
+            </Box>
+          ) : <PermissionHeader
             appDomain={currentPerm.originator}
             contextLine={fromEditor ? 'Monthly spending permission' : 'wants to spend from your wallet'}
-          />
+          />}
 
-          {!fromEditor && <RequestCard
+          {!fromEditor && !paperTrade && <RequestCard
             title={currentPerm.renewal ? 'Spending check-in' : 'Spending request'}
             body={currentPerm.description || 'The app is asking to spend your funds. Decide if that is expected.'}
           />}
@@ -134,30 +158,32 @@ const SpendingAuthorizationHandler: React.FC = () => {
           ) : (
             <Surface>
               <Typography variant="subtitle2" sx={{ mb: 1, fontWeight: 700 }}>
-                Requested this time
+                {paperTrade ? 'You pay' : 'Requested this time'}
               </Typography>
               <Typography variant="h5" sx={{ fontWeight: 700, overflowWrap: 'anywhere' }}>
                 {display}
               </Typography>
               <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-                {valid ? 'Allow once covers only this payment.' : 'Decline this request and check the amount with the app.'}
+                {valid ? paperTrade ? 'One payment only.' : 'Allow once covers only this payment.' : 'Decline this request and check the amount with the app.'}
               </Typography>
               {currentPerm.lineItems.length > 0 && (
                 <>
                   <Button
                     size="small"
                     onClick={() => setShowLineItems(!showLineItems)}
+                    aria-expanded={showLineItems}
                     aria-label={showLineItems ? 'Hide spending details' : 'Show spending details'}
                     data-testid="spending-prompt-toggle-details"
                     data-proofrun="spending-prompt-toggle-details"
                     sx={{
+                      minHeight: paperTrade ? 44 : undefined,
                       fontSize: '0.75rem',
                       textTransform: 'none',
                       color: 'text.secondary',
                       mt: 1
                     }}
                   >
-                    {showLineItems ? 'Hide details' : 'See itemized spend'}
+                    {showLineItems ? 'Hide details' : paperTrade ? 'Show details' : 'See itemized spend'}
                   </Button>
 
                   {showLineItems && (
@@ -228,7 +254,7 @@ const SpendingAuthorizationHandler: React.FC = () => {
               data-testid="spending-prompt-spend"
               data-proofrun="spending-prompt-spend"
             >
-              Allow once
+              {paperTrade ? 'Approve payment' : 'Allow once'}
             </Button>
           )}
         </Box>

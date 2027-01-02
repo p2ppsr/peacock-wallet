@@ -100,6 +100,45 @@ export async function runSessionLifecycleQA(interruptPrimaryChange = false) {
     current.advanceProtocolQueue();
     const accessResult=await accessOutcome;
     check(!!accessResult.value?.publicKey&&!accessResult.error,'Allow once completes the original ECPM request through the published permission manager');
+    if (!interruptPrimaryChange) {
+      // Drive the actual provider and the installed Toolbox. All storage is
+      // disposable. Only the permission checks run, never an action or payment.
+      const app='staging-papertrade.metanet.app';
+      const url='https://'+app+'/manifest.json';
+      const manifest={protocolPermissions:[
+        {protocolID:[1,'identity key retrieval'],description:'Recognize this profile'},
+        {protocolID:[2,'papertrade reader access'],counterparty:identity,description:'Read unlocked pages'},
+        {protocolID:[2,'auth message signature'],counterparty:identity,description:'Connect securely'}
+      ]};
+      globalThis.fetch=async input=>{
+        if(String(input?.url??input)!==url) throw Error('Unexpected network request in PaperTrade review');
+        const response=Response.json({metanet:{groupPermissions:manifest}});
+        Object.defineProperty(response,'url',{value:url});
+        return response;
+      };
+      const reader=initial.getPublicKey({identityKey:true},app);
+      const readerOutcome=reader.then(value=>({value}),error=>({error}));
+      await wait(()=>current.groupPermissionRequests.length===1,'PaperTrade opens one free visit through the real wallet provider');
+      const visit=current.groupPermissionRequests[0];
+      check(visit.permissionsManager===initial&&visit.visitKind==='papertrade'&&visit.allowFreeVisit,'Offer belongs to the active wallet and has no saved-access fallback');
+      const ask=()=>initial.ensureSpendingAuthorization({originator:app,satoshis:36});
+      const decisions=Promise.allSettled([ask(),ask()]);
+      await new Promise(resolve=>setTimeout(resolve,50));
+      check(current.spendingRequests.length===0,'Payment decisions wait behind the open visit');
+      await visit.allowFreeVisit();
+      current.advanceGroupQueue(visit.requestID);
+      check((await readerOutcome).value?.publicKey===identity,'One free visit releases the original identity request');
+      await wait(()=>current.spendingRequests.length===2,'Both same-value payments require independent decisions');
+      const [one,two]=current.spendingRequests;
+      check(one.requestID!==two.requestID,'Payment prompts have distinct request IDs');
+      await initial.grantPermission({requestID:one.requestID,ephemeral:true});
+      current.advanceSpendingQueue(one.requestID);
+      await initial.denyPermission(two.requestID);
+      current.advanceSpendingQueue(two.requestID);
+      const [approved,rejected]=await decisions;
+      check(approved.status==='fulfilled'&&rejected.status==='rejected','One payment decision never authorizes the next payment');
+      check((await initial.getPublicKey({identityKey:true},app)).publicKey===identity&&current.groupPermissionRequests.length===0&&current.protocolRequests.length===0,'Identity reuses the five-minute visit without an extra prompt');
+    }
     globalThis.fetch=originalFetch;
     // The module can return a key result without entering a raw wallet method.
     // Its own generation must therefore expire while ordinary consent waits.

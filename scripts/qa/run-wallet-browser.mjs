@@ -33,7 +33,11 @@ const allModules = [
   ['narrow-receipts', '/scripts/qa/receipt-session.mjs', 'runSessionReceiptQA'],
   ['pending-refresh', '/scripts/qa/receipt-refresh.mjs', 'runPendingRefreshReceiptQA'],
   ['refresh-before-read', '/scripts/qa/receipt-refresh.mjs', 'runPendingRefreshReceiptQA'],
-  ['activity-states', '/scripts/qa/activity-status.mjs', 'runActivityStatusQA']
+  ['activity-states', '/scripts/qa/activity-status.mjs', 'runActivityStatusQA'],
+  ['papertrade-visit', '/scripts/qa/papertrade-visit.mjs', 'runPaperTradeVisitQA'],
+  ['narrow-papertrade-visit', '/scripts/qa/papertrade-visit.mjs', 'runPaperTradeVisitQA'],
+  ['recipient-privacy', '/scripts/qa/recipient-privacy.mjs', 'runRecipientPrivacyQA'],
+  ['narrow-recipient-privacy', '/scripts/qa/recipient-privacy.mjs', 'runRecipientPrivacyQA']
 ];
 const html = '<!doctype html><html lang="en"><head><title>Wallet lifecycle and recovery QA</title></head><body></body></html>';
 const tauri = () => {
@@ -81,10 +85,21 @@ const tauri = () => {
               await page.screenshot({path: path.join(output, `${name}-${journey}-${state}.png`), fullPage: true});
             });
           }
+          if (output && journey.endsWith('recipient-privacy')) {
+            await page.exposeFunction('observeRecipientState', async state => {
+              await page.screenshot({path: path.join(output, `${name}-${journey}-${state}.png`), fullPage: true});
+            });
+          }
+          if (journey.endsWith('papertrade-visit')) {
+            await page.exposeFunction('observePaperTrade', async state => {
+              if (output) await page.screenshot({path: path.join(output, `${name}-${journey}-${state}.png`), animations: 'disabled'});
+            });
+            await page.exposeFunction('paperTradeKey', key => page.keyboard.press(key));
+          }
           await page.goto(origin + '/wallet-qa');
           const result = await page.evaluate(async ({module, exported, journey}) => {
             const probe = (await import(module))[exported];
-            return journey.endsWith('diagnostics-consent') ? probe({observe: async state => globalThis.observePrivacyState?.(state)}) : journey.endsWith('ecpm-permissions') ? probe({observe: async (_host,state) => globalThis.observeEcpmState?.(state)}) : journey === 'spending-scope' ? probe({observe: async () => globalThis.observeSpendingState?.()}) : journey === 'refresh-before-read' ? probe(async () => {}, true) :
+            return journey.endsWith('recipient-privacy') ? probe({observe: async state => globalThis.observeRecipientState?.(state)}) : journey.endsWith('diagnostics-consent') ? probe({observe: async state => globalThis.observePrivacyState?.(state)}) : journey.endsWith('ecpm-permissions') ? probe({observe: async (_host,state) => globalThis.observeEcpmState?.(state)}) : journey === 'spending-scope' ? probe({observe: async () => globalThis.observeSpendingState?.()}) : journey === 'refresh-before-read' ? probe(async () => {}, true) :
               ['guarded-receipts', 'narrow-receipts'].includes(journey) ? probe(async (_host, state) => globalThis.observeReceiptState?.(state)) : probe();
           }, {module, exported, journey});
           if (errors.length) throw Error(`${name} ${journey}: ${errors.join('; ')}`);

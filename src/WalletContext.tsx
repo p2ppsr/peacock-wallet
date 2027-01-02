@@ -52,6 +52,7 @@ import {
   type WalletStorageBenchmarkResult
 } from './walletStorageBenchmark'
 
+import { PaperTradePermissionsManager, isPaperTradeOrigin } from './paperTradeReadingPermissions'
 import React, { useState, useEffect, useLayoutEffect, createContext, useMemo, useCallback, useContext, useRef } from 'react'
 import {
   Button,
@@ -338,16 +339,6 @@ export const WalletContext = createContext<WalletContextValue>({
 // ---- Group-gating types ----
 type GroupPhase = 'idle' | 'pending';
 
-type GroupDecision = {
-  allow: {
-    // permissive model; we build this from the granted payload
-    protocols?: Set<string> | 'all';
-    baskets?: Set<string>;
-    certificates?: Array<{ type: string; fields?: Set<string> }>;
-    spendingUpTo?: number; // satoshis
-  };
-};
-
 type PermissionType = 'identity' | 'protocol' | 'renewal' | 'basket';
 
 type BasketAccessRequest = {
@@ -386,6 +377,7 @@ type ProtocolAccessRequest = {
 }
 
 type SpendingRequest = {
+  permissionsManager?: WalletPermissionsManager
   requestID: string
   originator: string
   description?: string
@@ -417,6 +409,9 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
   const [ecpmSession] = useState(() => new EcpmSession());
   const walletSessionEpochRef = useRef(0);
   const walletSessionCaptureRef = useRef<WalletSessionCapture>();
+  const storageScopeRef = useRef<{ identityKey: string; network: WalletStorageNetwork; connections: WalletStorageConnections }>()
+  const storageProfileChangingRef = useRef(false)
+  const permissionsManagerRef = useRef<WalletPermissionsManager>()
   const walletSessionManagerRef = useRef<SimpleWalletManager>();
   const displayedSessionIdentityRef = useRef<string>();
   const captureWalletSession = useCallback(() => {
@@ -437,6 +432,8 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
     };
   }, [captureWalletSession]);
   const invalidateWalletSessions = useCallback(() => {
+    const manager = permissionsManagerRef.current
+    if (manager instanceof PaperTradePermissionsManager) manager.clearPaperTradeReading()
     ecpmSession.dispose();
     walletSessionEpochRef.current += 1;
     walletSessionCaptureRef.current = undefined;
@@ -474,11 +471,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
   const [counterpartyPermissionRequests, setCounterpartyPermissionRequests] = useState<CounterpartyPermissionRequest[]>([])
 
   // ---- Group gate & deferred buffers ----
-  const [groupPhase, setGroupPhase] = useState<GroupPhase>('idle');
   const groupPhaseRef = useRef<GroupPhase>('idle')
-  const groupDecisionRef = useRef<GroupDecision | null>(null);
-  const groupTimerRef = useRef<number | null>(null);
-  const permissionsManagerRef = useRef<any>(null);
   const groupRequestCooldownKeyByIdRef = useRef<Map<string, string>>(new Map());
   const groupCooldownUntilRef = useRef<Record<string, number>>({});
   const GROUP_COOLDOWN_MS = 5 * 60 * 1000;
@@ -517,28 +510,13 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
       delete pactCooldownTimerByCacheKeyRef.current[cacheKey]
     }, PACT_COOLDOWN_MS) as any
   }, [getPactCacheKey])
-  const [deferred, setDeferred] = useState<{
+  const deferredRef = useRef<{
     basket: BasketAccessRequest[],
     certificate: CertificateAccessRequest[],
     protocol: ProtocolAccessRequest[],
     spending: SpendingRequest[],
     counterparty: CounterpartyPermissionRequest[],
   }>({ basket: [], certificate: [], protocol: [], spending: [], counterparty: [] });
-  const deferredRef = useRef(deferred)
-
-  useEffect(() => {
-    groupPhaseRef.current = groupPhase
-  }, [groupPhase])
-
-  useEffect(() => {
-    deferredRef.current = deferred
-  }, [deferred])
-
-  const setGroupPhaseSafe = useCallback((phase: GroupPhase) => {
-    groupPhaseRef.current = phase
-    setGroupPhase(phase)
-  }, [])
-
   const normalizeOriginator = useCallback((o: string) => o.replace(/^https?:\/\//, ''), []);
 
   const getGroupCooldownKey = useCallback((originator: string, permissions?: GroupedPermissions) => {
@@ -577,9 +555,14 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
     groupCooldownUntilRef.current[key] = Date.now() + GROUP_COOLDOWN_MS;
   }, []);
 
-  useEffect(() => {
-    permissionsManagerRef.current = managers.permissionsManager;
-  }, [managers.permissionsManager]);
+  useLayoutEffect(() => {
+    const manager = managers.permissionsManager
+    permissionsManagerRef.current = manager
+    return () => {
+      if (manager instanceof PaperTradePermissionsManager) manager.clearPaperTradeReading()
+      permissionsManagerRef.current = undefined
+    }
+  }, [managers.permissionsManager])
 
   useEffect(() => {
     return () => {
@@ -594,144 +577,26 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
     }
   }, [])
 
-  const deferRequest = <T,>(key: keyof typeof deferred, item: T) => {
-    setDeferred(prev => {
-      const next = { ...prev, [key]: [...(prev as any)[key], item] as any } as any
-      deferredRef.current = next
-      return next
-    });
-  };
+  type DeferredRequests = typeof deferredRef.current
+  const deferRequest = <K extends keyof DeferredRequests,>(key: K, item: DeferredRequests[K][number]) => {
+    const queue = deferredRef.current[key] as DeferredRequests[K][number][]
+    queue.push(item)
+  }
 
-  // Decide if an item is covered by the group decision (conservative, adapt if needed)
-  const isCoveredByDecision = (d: GroupDecision | null, req: any): boolean => {
-    if (!d) return false;
-    // Basket
-    if ('basket' in req) {
-      return !!d.allow.baskets && !!req.basket && d.allow.baskets.has(req.basket);
-    }
-    // Certificate
-    if ('certificateType' in req || 'type' in req) {
-      const type = (req.certificateType ?? req.type) as string | undefined;
-      const fields = new Set<string>(req.fieldsArray ?? req.fields ?? []);
-      if (!type) return false;
-      const rule = d.allow.certificates?.find(c => c.type === type);
-      if (!rule) return false;
-      if (!rule.fields || rule.fields.size === 0) return true;
-      for (const f of fields) if (!rule.fields.has(f)) return false;
-      return true;
-    }
-    // Protocol
-    if ('protocolID' in req) {
-      if (d.allow.protocols === 'all') return true;
-      if (!(d.allow.protocols instanceof Set)) return false;
-      const key = req.protocolSecurityLevel === 2
-        ? `${req.protocolID}|${req.counterparty ?? 'self'}`
-        : req.protocolID;
-      return d.allow.protocols.has(key);
-    }
-    // Spending
-    if ('authorizationAmount' in req) {
-      return d.allow.spendingUpTo != null && req.authorizationAmount <= (d.allow.spendingUpTo as number);
-    }
-    return false;
-  };
-
-  // Build decision object from the "granted" payload used by grantGroupedPermission
-  const decisionFromGranted = (granted: any): GroupDecision => {
-    const protocols = (() => {
-      const arr = granted?.protocolPermissions ?? granted?.protocols ?? [];
-      const names = new Set<string>();
-      for (const p of arr) {
-        const id = p?.protocolID;
-        if (Array.isArray(id) && id.length > 1 && typeof id[1] === 'string') {
-          const sec = id[0];
-          const name = id[1];
-          const counterparty = p?.counterparty ?? 'self';
-          const key = sec === 2 ? `${name}|${counterparty}` : name;
-          names.add(key);
-        }
-        else if (typeof id === 'string') names.add(id);
-        else if (typeof p?.name === 'string') names.add(p.name);
-      }
-      return names;
-    })();
-    const baskets = (() => {
-      const arr = granted?.basketAccess ?? granted?.baskets ?? [];
-      const set = new Set<string>();
-      for (const b of arr) {
-        if (typeof b === 'string') set.add(b);
-        else if (typeof b?.basket === 'string') set.add(b.basket);
-      }
-      return set;
-    })();
-    const certificates = (() => {
-      const arr = granted?.certificateAccess ?? granted?.certificates ?? [];
-      const out: Array<{ type: string; fields?: Set<string> }> = [];
-      for (const c of arr) {
-        const type = c?.type ?? c?.certificateType;
-        if (typeof type === 'string') {
-          const fields = new Set<string>((c?.fields ?? []).filter((x: any) => typeof x === 'string'));
-          out.push({ type, fields: fields.size ? fields : undefined });
-        }
-      }
-      return out;
-    })();
-    const spendingUpTo = (() => {
-      const s = granted?.spendingAuthorization ?? granted?.spending ?? null;
-      if (!s) return undefined;
-      if (typeof s === 'number') return s;
-      if (typeof s?.satoshis === 'number') return s.satoshis;
-      if (typeof s?.amount === 'number') return s.amount;
-      return undefined;
-    })();
-    return { allow: { protocols, baskets, certificates, spendingUpTo } };
-  };
-
-  // Release buffered requests after group decision (or on timeout/deny)
-  const releaseDeferredAfterGroup = async (decision: GroupDecision | null) => {
-    if (groupTimerRef.current) { window.clearTimeout(groupTimerRef.current); groupTimerRef.current = null; }
-    groupDecisionRef.current = decision;
-
-    const deferredCurrent = deferredRef.current
-
-    const requeue = {
-      basket: [] as BasketAccessRequest[],
-      certificate: [] as CertificateAccessRequest[],
-      protocol: [] as ProtocolAccessRequest[],
-      spending: [] as SpendingRequest[],
-      counterparty: [] as CounterpartyPermissionRequest[],
-    };
-
-    const maybeHandle = async (list: any[], key: keyof typeof requeue) => {
-      for (const r of list) {
-        if (isCoveredByDecision(decision, r)) {
-          // Covered by grouped decision — do not requeue; grouped grant should satisfy it.
-          // If you need explicit per-request approval, call it here against permissionsManager.
-          // Example (adjust to your API):
-          // await managers.permissionsManager?.respondToRequest(r.requestID, { approved: true });
-        } else {
-          (requeue as any)[key].push(r);
-        }
-      }
-    };
-
-    await maybeHandle(deferredCurrent.basket, 'basket');
-    await maybeHandle(deferredCurrent.certificate, 'certificate');
-    await maybeHandle(deferredCurrent.protocol, 'protocol');
-    await maybeHandle(deferredCurrent.spending, 'spending');
-    await maybeHandle(deferredCurrent.counterparty, 'counterparty');
-
-    setDeferred({ basket: [], certificate: [], protocol: [], spending: [], counterparty: [] });
+  // A grouped decision settles only its own Toolbox request. Every already
+  // emitted single request, even a second payment for the same amount, still
+  // needs a separate decision. Drain once after the last group leaves the UI.
+  useLayoutEffect(() => {
+    if (groupPermissionRequests.length || groupPhaseRef.current !== 'pending') return
+    const queued = deferredRef.current
     deferredRef.current = { basket: [], certificate: [], protocol: [], spending: [], counterparty: [] }
-    setGroupPhaseSafe('idle');
-
-    // Re-open the uncovered ones via your existing flows
-    if (requeue.basket.length) { setBasketRequests(requeue.basket); setBasketAccessModalOpen(true); }
-    if (requeue.certificate.length) { setCertificateRequests(requeue.certificate); setCertificateAccessModalOpen(true); }
-    if (requeue.protocol.length) { setProtocolRequests(requeue.protocol); setProtocolAccessModalOpen(true); }
-    if (requeue.spending.length) { setSpendingRequests(requeue.spending); setSpendingAuthorizationModalOpen(true); }
-    if (requeue.counterparty.length) { setCounterpartyPermissionRequests(requeue.counterparty); setCounterpartyPermissionModalOpen(true); }
-  };
+    groupPhaseRef.current = 'idle'
+    if (queued.basket.length) { setBasketRequests(prev => [...prev, ...queued.basket]); setBasketAccessModalOpen(true) }
+    if (queued.certificate.length) { setCertificateRequests(prev => [...prev, ...queued.certificate]); setCertificateAccessModalOpen(true) }
+    if (queued.protocol.length) { setProtocolRequests(prev => [...prev, ...queued.protocol]); setProtocolAccessModalOpen(true) }
+    if (queued.spending.length) { setSpendingRequests(prev => [...prev, ...queued.spending]); setSpendingAuthorizationModalOpen(true) }
+    if (queued.counterparty.length) { setCounterpartyPermissionRequests(prev => [...prev, ...queued.counterparty]); setCounterpartyPermissionModalOpen(true) }
+  }, [groupPermissionRequests, setBasketAccessModalOpen, setCertificateAccessModalOpen, setProtocolAccessModalOpen, setSpendingAuthorizationModalOpen, setCounterpartyPermissionModalOpen])
 
   const updateSettings = useCallback(async (newSettings: WalletSettings) => {
     if (!managers.settingsManager) {
@@ -987,7 +852,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
   }, [isFocused, onFocusRequested])
 
   // Provide a handler for spending authorization requests that enqueues them
-  const spendingAuthorizationCallback = useCallback(async (args: PermissionRequest & { requestID: string }): Promise<void> => {
+  const spendingAuthorizationCallback = useCallback(async (args: PermissionRequest & { requestID: string }, source: WalletPermissionsManager): Promise<void> => {
     const {
       requestID,
       originator,
@@ -1016,6 +881,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
 
     // Create the new permission request
     const newItem: SpendingRequest = {
+      permissionsManager: source,
       requestID,
       originator,
       description: reason,
@@ -1059,40 +925,51 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
   const groupPermissionCallback = useCallback(async (args: {
     requestID: string,
     permissions: GroupedPermissions,
-    originator: string,
-    reason?: string
-  }): Promise<void> => {
-    const {
-      requestID,
-      originator,
-      permissions
-    } = args
+    originator: string
+  }, source: PaperTradePermissionsManager): Promise<void> => {
+    const { requestID, originator, permissions } = args
+    if (!requestID || !permissions) return
 
-    if (!requestID || !permissions) {
-      return Promise.resolve()
+    let offer: Awaited<ReturnType<PaperTradePermissionsManager['preparePaperTradeReadingOffer']>>
+    if (isPaperTradeOrigin(originator)) {
+      const captured = walletSessionCaptureRef.current
+      const storage = storageScopeRef.current
+      const assertCurrent = () => {
+        if (!captured || !storage || captureWalletSession() !== captured || source !== permissionsManagerRef.current ||
+            storageProfileChangingRef.current || storageScopeRef.current !== storage) throw new WalletSessionError()
+      }
+      try {
+        assertCurrent()
+        offer = await source.preparePaperTradeReadingOffer(requestID, originator, permissions, assertCurrent)
+        assertCurrent()
+        // A missing, changed or broader manifest must never fall through to
+        // a generic monthly spending grant. Review individual requests instead.
+        if (!offer) {
+          await source.dismissGroupedPermission(requestID)
+          return
+        }
+      } catch {
+        await source.denyGroupedPermission(requestID).catch(() => {})
+        return
+      }
+    } else {
+      const cooldownKey = getGroupCooldownKey(originator, permissions)
+      if (isGroupCooldownActive(cooldownKey)) {
+        await source.dismissGroupedPermission(requestID)
+        return
+      }
+      groupRequestCooldownKeyByIdRef.current.set(requestID, cooldownKey)
     }
 
-    // Create the new permission request
     const newItem: GroupPermissionRequest = {
       requestID,
       originator,
-      permissions
+      permissions: offer?.reviewedPermissions ?? permissions,
+      permissionsManager: source,
+      visitKind: offer ? 'papertrade' : undefined,
+      allowFreeVisit: offer?.allow
     }
-
-    const cooldownKey = getGroupCooldownKey(originator, permissions)
-    groupRequestCooldownKeyByIdRef.current.set(requestID, cooldownKey)
-
-    if (isGroupCooldownActive(cooldownKey)) {
-      try {
-        Promise.resolve((permissionsManagerRef.current as any)?.dismissGroupedPermission?.(requestID)).catch(error => {
-          console.debug('Failed to dismiss grouped permission during cooldown:', error)
-        })
-      } catch (error) {
-        console.debug('Failed to dismiss grouped permission during cooldown:', error)
-      }
-      groupRequestCooldownKeyByIdRef.current.delete(requestID)
-      return Promise.resolve()
-    }
+    groupPhaseRef.current = 'pending'
 
     // Enqueue the new request
     return new Promise<void>(resolve => {
@@ -1101,7 +978,6 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
 
         // If no requests were queued, handle focusing logic right away
         if (wasEmpty) {
-          setGroupPhaseSafe('pending')
           pendingGroupFocusRequestIdRef.current = requestID
           groupDidRequestFocusRef.current = false
           isFocused().then(currentlyFocused => {
@@ -1119,15 +995,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
         return [...prev, newItem]
       })
     })
-  }, [getGroupCooldownKey, isFocused, isGroupCooldownActive, onFocusRequested, setGroupPermissionModalOpen, setGroupPhaseSafe])
-
-  // ---- ENTER GROUP PENDING MODE & PAUSE OTHERS when group request enqueued ----
-  useEffect(() => {
-    if (groupPermissionRequests.length > 0 && groupPhaseRef.current !== 'pending') {
-      setGroupPhaseSafe('pending')
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [groupPermissionRequests.length])
+  }, [captureWalletSession, getGroupCooldownKey, isFocused, isGroupCooldownActive, onFocusRequested, setGroupPermissionModalOpen])
 
   // ---- Network + storage configuration ----
   const selectedNetwork = ACTIVE_WALLET_ENVIRONMENT.chain
@@ -1147,8 +1015,6 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
   const [storageProviders, setStorageProviders] = useState<WalletStorageProviderStatus[]>([])
   const [storageOperation, setStorageOperation] = useState<WalletStorageOperationState>({ busy: false, progress: [] })
   const [storageBenchmark, setStorageBenchmark] = useState<WalletStorageBenchmarkResult>()
-  const storageScopeRef = useRef<{ identityKey: string; network: WalletStorageNetwork; connections: WalletStorageConnections }>()
-  const storageProfileChangingRef = useRef(false)
   const storageOperationDoneRef = useRef<Promise<void>>(Promise.resolve())
   const storageOperationRef = useRef(false)
   const storageOperationCancelRequestedRef = useRef(false)
@@ -1647,7 +1513,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
       });
       const ecpm = ecpmSession.replace({ keyDeriver: wallet.keyDeriver }, () => ecpmPermissionsManager, ecpmGeneration);
       const permissionConfig = { ...getPermissionConfigForMode(), permissionModules: { ecpm } };
-      const permissionsManager = new WalletPermissionsManager(guardedWallet, adminOriginator, permissionConfig);
+      const permissionsManager = new PaperTradePermissionsManager(guardedWallet, adminOriginator, permissionConfig);
       ecpmPermissionsManager = permissionsManager;
 
       if (protocolPermissionCallback) {
@@ -1657,21 +1523,21 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
         permissionsManager.bindCallback('onBasketAccessRequested', basketAccessCallback);
       }
       if (spendingAuthorizationCallback) {
-        permissionsManager.bindCallback('onSpendingAuthorizationRequested', spendingAuthorizationCallback);
+        permissionsManager.bindCallback('onSpendingAuthorizationRequested', args => spendingAuthorizationCallback(args, permissionsManager));
       }
       if (certificateAccessCallback) {
         permissionsManager.bindCallback('onCertificateAccessRequested', certificateAccessCallback);
       }
 
       if (groupPermissionCallback) {
-        permissionsManager.bindCallback('onGroupedPermissionRequested', groupPermissionCallback);
+        permissionsManager.bindCallback('onGroupedPermissionRequested', args => groupPermissionCallback(args, permissionsManager));
       }
 
       if (counterpartyPermissionCallback) {
         ; (permissionsManager as any).bindCallback('onCounterpartyPermissionRequested', counterpartyPermissionCallback as any);
       }
 
-      // ---- Proxy grouped-permission grant/deny so we can release the gate automatically ----
+      // ---- Apply cooldown only to the registered group request ----
       const originalGrantGrouped = (permissionsManager as any).grantGroupedPermission?.bind(permissionsManager);
       const originalDenyGrouped = (permissionsManager as any).denyGroupedPermission?.bind(permissionsManager);
       const originalDismissGrouped = (permissionsManager as any).dismissGroupedPermission?.bind(permissionsManager);
@@ -1683,11 +1549,6 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
               : { requestID: args[0], granted: args[1] };
 
           const res = await originalGrantGrouped(params);
-          try {
-            await releaseDeferredAfterGroup(decisionFromGranted(params.granted));
-          } catch (error) {
-            console.debug('Failed to release grouped decision:', error);
-          }
           const key = groupRequestCooldownKeyByIdRef.current.get(params.requestID)
           if (key) {
             startGroupCooldown(key)
@@ -1748,11 +1609,6 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
       if (originalDismissGrouped) {
         (permissionsManager as any).dismissGroupedPermission = async (requestID: string) => {
           const res = await originalDismissGrouped(requestID);
-          try {
-            await releaseDeferredAfterGroup(null);
-          } catch (error) {
-            console.debug('Failed to release grouped decision:', error);
-          }
           const key = groupRequestCooldownKeyByIdRef.current.get(requestID)
           if (key) {
             startGroupCooldown(key)
@@ -1764,11 +1620,6 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
       if (originalDenyGrouped) {
         (permissionsManager as any).denyGroupedPermission = async (requestID: string) => {
           const res = await originalDenyGrouped(requestID);
-          try {
-            await releaseDeferredAfterGroup(null);
-          } catch (error) {
-            console.debug('Failed to release grouped decision:', error);
-          }
           const key = groupRequestCooldownKeyByIdRef.current.get(requestID)
           if (key) {
             startGroupCooldown(key)
@@ -2885,12 +2736,12 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
       if (requestID !== undefined && prev[0]?.requestID !== requestID) return prev
       const newQueue = prev.slice(1)
       if (newQueue.length === 0) {
-        setGroupPhaseSafe('idle')
         pendingGroupFocusRequestIdRef.current = null
         setGroupPermissionModalOpen(false)
         if (groupDidRequestFocusRef.current) {
           groupDidRequestFocusRef.current = false
-          onFocusRelinquished()
+          if (Object.values(deferredRef.current).some(queue => queue.length)) didRequestPromptFocusRef.current = true
+          else onFocusRelinquished()
         }
       }
       return newQueue
@@ -3046,10 +2897,12 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
       try {
         if (decision.decision === 'grant') {
           if (decision.kind === 'spending') {
+            if (request.permissionsManager !== permissionsManager) throw new WalletSessionError()
+            const once = isPaperTradeOrigin(request.originator)
             await permissionsManager.grantPermission({
               requestID: request.requestID,
-              ephemeral: false,
-              amount: request.authorizationAmount
+              ephemeral: once,
+              amount: once ? undefined : request.authorizationAmount
             })
           } else {
             await permissionsManager.grantPermission({ requestID: request.requestID })

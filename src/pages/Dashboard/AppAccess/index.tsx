@@ -34,6 +34,7 @@ import ProtocolPermissionList from '../../../components/ProtocolPermissionList';
 import BasketAccessList from '../../../components/BasketAccessList';
 import CertificateAccessList from '../../../components/CertificateAccessList';
 import SpendingAuthorizationList from '../../../components/SpendingAuthorizationList';
+import { isPaperTradeOrigin } from '../../../paperTradeOrigin';
 import fetchAndCacheAppData from '../../../utils/fetchAndCacheAppData';
 import { DEFAULT_APP_ICON } from '../../../constants/popularApps';
 import { WalletContext } from '../../../WalletContext';
@@ -130,6 +131,9 @@ const AppAccess = () => {
     [originator]
   );
   const appUrl = useMemo(() => `https://${normalizedDomain}`, [normalizedDomain]);
+  const spendingSubtitle = isPaperTradeOrigin(normalizedDomain)
+    ? 'Approve each payment separately.'
+    : 'Monthly spending privileges granted to this app.';
   const { managers } = useContext(WalletContext);
 
   type RevokeAction = 'protocol' | 'basket' | 'certificate' | 'spending' | 'everything';
@@ -511,7 +515,7 @@ const AppAccess = () => {
           <Stack spacing={3} sx={{ flex: 1, minWidth: 0 }}>
             <DetailsSection
               title="Spending Authorization"
-              subtitle="Monthly spending privileges granted to this app."
+              subtitle={spendingSubtitle}
             >
               <SpendingAuthorizationList key={normalizedDomain} app={normalizedDomain} />
             </DetailsSection>
@@ -572,7 +576,7 @@ const AppAccess = () => {
 
           <DetailsSection
             title="Spending Authorization"
-            subtitle="Monthly spending privileges granted to this app."
+            subtitle={spendingSubtitle}
           >
             <SpendingAuthorizationList key={normalizedDomain} app={normalizedDomain} />
           </DetailsSection>
