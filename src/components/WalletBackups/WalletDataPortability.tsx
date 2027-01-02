@@ -41,6 +41,44 @@ import {
 import { runPortabilityWorker, saveWalletArchive } from '../../walletPortabilityClient';
 
 const saveCancelled = 'Save cancelled.';
+const restarting = 'Opening the restored copy and restarting Peacock…';
+
+// A provider can report a completed sync step before the file is even created.
+// Keep its logs and identifiers out of the live region. Only a confirmed save
+// or merge may announce completion.
+export function archiveProgressLabel(message: string) {
+  const page = parseWalletStorageSyncProgress(message);
+  if (
+    page &&
+    Number.isSafeInteger(page.stageIndex) &&
+    Number.isSafeInteger(page.stageCount) &&
+    page.stageIndex >= 0 &&
+    page.stageIndex < page.stageCount
+  ) {
+    return `Syncing wallet data (step ${page.stageIndex + 1} of ${page.stageCount})…`;
+  }
+  switch (message) {
+    case 'Selecting the restored working copy and restarting…':
+      return restarting;
+    case 'Protecting the file with your passphrase…':
+      return 'Encrypting your file…';
+    case 'Preparing the plaintext wallet data file…':
+      return 'Preparing your unencrypted file…';
+    case 'Saving a recovery point of the current device copy…':
+      return 'Saving a copy before merging…';
+    case 'Reading and validating the file…':
+    case 'Unlocking the retained original file…':
+      return 'Checking your file…';
+    case 'Restoring an isolated copy and verifying every record…':
+    case 'Rebuilding and verifying the isolated copy…':
+      return 'Checking the restored copy…';
+    default:
+      return message.startsWith('Reconciling ') || message.startsWith('Merging into ')
+        ? 'Combining wallet records…'
+        : 'Preparing your wallet data…';
+  }
+}
+
 const archiveActions = {
   ...permissionActionColors,
   '& .MuiAlert-message': { overflowWrap: 'anywhere' },
@@ -185,15 +223,7 @@ export default function WalletDataPortability() {
     !!currentIdentity &&
     matchesArchiveWallet(selected.summary, currentIdentity, currentChain);
   const report = (message: string) => {
-    const page = parseWalletStorageSyncProgress(message);
-    setPhase(
-      page
-        ? `Preparing ${page.stageName}: through record ${page.stageOffset.toLocaleString()}; ${page.records.toLocaleString()} records in this page…`
-        : message.replace(
-            /\b(provenTxs|provenTxReqs|outputBaskets|transactions|commissions|outputs|outputTags|outputTagMaps|txLabels|txLabelMaps|certificates|certificateFields|syncStates)\b/g,
-            (table) => names[table as keyof typeof names].toLowerCase()
-          )
-    );
+    if (!controller.current?.signal.aborted) setPhase(archiveProgressLabel(message));
   };
   const clearSecrets = () => {
     setPassword('');
@@ -310,7 +340,7 @@ export default function WalletDataPortability() {
       setSelected(job);
       setAck(false);
       setNotice(
-        `Merge completed: ${job.inserts ?? 0} inserted and ${job.updates ?? 0} updated in this pass. Matching unchanged records are kept without duplication. Your main location is unchanged; sync backups to update other copies.`
+        `Merge finished. Records added this time: ${job.inserts ?? 0}. Records updated: ${job.updates ?? 0}. Your main location stayed the same. Sync your backups to update the other copies.`
       );
     });
   };
@@ -488,11 +518,11 @@ export default function WalletDataPortability() {
           <Stack spacing={2}>
             {busy && (
               <Box role="status" aria-live="polite">
-                <LinearProgress sx={{ mb: 1 }} />
+                <LinearProgress aria-label="Wallet data progress" sx={{ mb: 1 }} />
                 <Typography variant="body2">{phase}</Typography>
                 <Typography variant="caption">
-                  Synchronization and merge can hold the wallet queue. Other wallet calls may wait.
-                  A stopped merge retains completed pages and can be resumed.
+                  Keep Peacock open. Other wallet actions may take longer.
+                  {mode === 'review' && ' If you stop a merge, you can resume it later.'}
                 </Typography>
               </Box>
             )}
@@ -540,6 +570,13 @@ export default function WalletDataPortability() {
                   </Stack>
                 ) : (
                   <Alert severity="info">
+                    {!busy && (
+                      <Typography variant="body2" fontWeight={700}>
+                        {plaintext
+                          ? 'Review the warning below before saving an unencrypted file.'
+                          : 'Set a file passphrase below, then choose “Save file…”.'}
+                      </Typography>
+                    )}
                     <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>
                       Device copy from {source.copiedFrom}
                       <br />
@@ -813,9 +850,7 @@ export default function WalletDataPortability() {
         <DialogActions sx={{ p: 2, flexWrap: 'wrap', gap: 1 }}>
           {busy ? (
             <Button
-              disabled={
-                phase.startsWith('Choose where') || phase.startsWith('Selecting the restored')
-              }
+              disabled={phase.startsWith('Choose where') || phase === restarting}
               onClick={() => {
                 controller.current?.abort();
                 wallet.cancelStorageOperation();

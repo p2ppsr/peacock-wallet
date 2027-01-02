@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { StaticRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
-import WalletDataPortability from './WalletDataPortability';
+import { encodeWalletStorageSyncProgress } from '../../walletStorageRuntime';
+import WalletDataPortability, { archiveProgressLabel } from './WalletDataPortability';
 
 vi.mock('../../WalletContext', async () => {
   const { createContext } = await import('react');
@@ -17,6 +18,31 @@ vi.mock('../../WalletContext', async () => {
 });
 
 describe('wallet file scope and balance disclosure', () => {
+  it('keeps provider logs and intermediate completion messages out of the backup status', () => {
+    for (const message of [
+      'syncToWriter complete: 0 inserts, 0 updates',
+      'File saved. Private provider detail',
+      'wallet-storage-sync-progress:{invalid',
+    ]) {
+      expect(archiveProgressLabel(message)).toBe('Preparing your wallet data…');
+    }
+  });
+
+  it('shows only the step number during a sync, even on its final page', () => {
+    const message = encodeWalletStorageSyncProgress({
+      phase: 'source:destination',
+      stageName: 'provider detail',
+      stageIndex: 2,
+      stageCount: 3,
+      stageOffset: 50,
+      records: 0,
+    });
+    expect(archiveProgressLabel(message)).toBe('Syncing wallet data (step 3 of 3)…');
+    expect(archiveProgressLabel('Protecting the file with your passphrase…')).toBe(
+      'Encrypting your file…'
+    );
+  });
+
   it('distinguishes the profile data from the keys needed to sign in', () => {
     const html = renderToStaticMarkup(
       <StaticRouter location="/dashboard/settings/backups">
