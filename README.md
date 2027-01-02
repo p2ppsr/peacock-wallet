@@ -83,6 +83,12 @@ with the sender. A sender can paste a supported link or use an identity with
 one verified inbox. If routing cannot be confirmed, Peacock asks for the link
 before creating a payment. TerraTestNet always uses its own inbox.
 
+Keep private EPIC and 1Color codes out of recipient searches. If you paste
+one into **Send**, Peacock clears the recipient and amount before any
+directory lookup. Use a wallet that supports that code to open it. To send
+a separate payment in Peacock, ask the recipient for their name, identity
+key or Mainnet payment link.
+
 Choose **Accept** to receive funds. To send money back, first verify receipt
 and choose **Review sending it back**. This opens a new payment to the original
 sender. Check the amount and fees before approving. Cancelling the new payment
@@ -214,6 +220,12 @@ Follow the [Windows release qualification procedure](./docs/windows-release.md) 
 **Available to spend** shows funds the current wallet can use now. An open payment request can temporarily reserve funds. Check Activity and the requesting app before repeating a payment.
 
 **Allow once** releases the current matching requests without saving an access token. **Ask each time** leaves access decisions to the individual requests. To carry access or a monthly limit with the wallet, choose **Save for future requests…** and review the possible transaction and storage fees. The current wallet API cannot quote the exact charge in advance. Manage App shows saved permissions; **Pause on this device** stops new requests from that site across every profile and network in this wallet installation. Its portable permissions stay available on other devices.
+
+In PaperTrade, choose **Allow this visit** to let the site recognize your
+profile and check which pages you can read. Access lasts up to five minutes
+and is free. Every purchase still requires a separate payment review, even
+if you saved a monthly limit in an earlier version. If access changes or
+you switch wallets, open PaperTrade again and review the new request.
 
 Restoring a separate BRC-38 or encrypted BRC-39 copy preserves the original file. Before using it as the main wallet, the app reconciles available managed outputs against recorded transaction inputs and reads the balance from the restored storage. If they disagree, keep the current wallet active, synchronize the original wallet and export a fresh copy.
 
