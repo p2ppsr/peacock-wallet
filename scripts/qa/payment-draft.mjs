@@ -129,7 +129,7 @@ export async function checkPaymentDraftRefresh(check) {
 }
 
 export async function checkSavedDraftRecovery(check) {
-  const { Hash, Utils, PrivateKey, Transaction, LockingScript, UnlockingScript, P2PKH } =
+  const { Beef, Hash, Utils, PrivateKey, Transaction, LockingScript, UnlockingScript, P2PKH } =
     await import('@bsv/sdk');
   const { Wallet } = await import('@bsv/wallet-toolbox-client');
   const { PeerPayClient, decodePeerPayBody } = await import('@bsv/message-box-client');
@@ -202,9 +202,10 @@ export async function checkSavedDraftRecovery(check) {
       ],
     }),
     storage: {
+      isActiveStorageProvider: () => true,
       runAsStorageProvider: async (read) =>
         read({
-          getBeefForTransaction: async () => ({ toBinaryAtomic: () => signed.toAtomicBEEF() }),
+          getBeefForTransaction: async () => Beef.fromBinary(signed.toBEEF()),
         }),
     },
     createAction() {
