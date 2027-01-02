@@ -8,13 +8,14 @@ import {
   DialogContent,
   DialogTitle,
   Stack,
-  Typography,
+  Typography
 } from '@mui/material'
+import { permissionActionColors } from './Theme'
 import { WalletContext } from '../WalletContext'
 import {
   prepareWalletEnvironmentSwitch,
   resolveWalletEnvironment,
-  type WalletEnvironmentName,
+  type WalletEnvironmentName
 } from '../config'
 
 type NetworkEnvironmentSelectorProps = {
@@ -29,13 +30,13 @@ const environmentLabel = (name: WalletEnvironmentName): string =>
 
 export default function NetworkEnvironmentSelector({
   compact = false,
-  disabled = false,
+  disabled = false
 }: NetworkEnvironmentSelectorProps) {
   const { environment } = useContext(WalletContext)
   const [pendingEnvironment, setPendingEnvironment] = useState<WalletEnvironmentName | null>(null)
   const [switchError, setSwitchError] = useState('')
   const pending = useMemo(
-    () => pendingEnvironment ? resolveWalletEnvironment(pendingEnvironment) : null,
+    () => (pendingEnvironment ? resolveWalletEnvironment(pendingEnvironment) : null),
     [pendingEnvironment]
   )
 
@@ -55,15 +56,19 @@ export default function NetworkEnvironmentSelector({
 
   return (
     <Box data-testid="wallet-environment-selector">
-      <Typography variant={compact ? 'subtitle1' : 'h4'} sx={{ mb: 0.5 }}>
-        Network & services
-      </Typography>
-      <Typography variant="body2" color="textSecondary" sx={{ mb: 1.5 }}>
-        Choose the Bitcoin network Peacock uses for Wallet Storage, Message Box,
-        transaction broadcast, and overlay discovery.
-      </Typography>
+      {!compact && (
+        <>
+          <Typography variant="h4" sx={{ mb: 0.5 }}>
+            Network & services
+          </Typography>
+          <Typography variant="body2" color="textSecondary" sx={{ mb: 1.5 }}>
+            Choose the Bitcoin network Peacock uses for Wallet Storage, Message Box, transaction broadcast,
+            and overlay discovery.
+          </Typography>
+        </>
+      )}
       <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
-        {ENVIRONMENT_OPTIONS.map(name => {
+        {ENVIRONMENT_OPTIONS.map((name) => {
           const selected = environment.name === name
           return (
             <Button
@@ -77,39 +82,61 @@ export default function NetworkEnvironmentSelector({
               fullWidth
             >
               {environmentLabel(name)}
+              {compact && (name === 'mainnet' ? ' · Real funds' : ' · Test funds only')}
             </Button>
           )
         })}
       </Stack>
-      <Alert severity={environment.name === 'mainnet' ? 'info' : 'warning'} sx={{ mt: 1.5 }}>
-        {environment.name === 'mainnet'
-          ? 'Mainnet is active. Transactions can spend coins with real value.'
-          : 'TerraTestNet is active. Peacock is using the isolated staging service stack and TTN coins have no mainnet value.'}
-      </Alert>
-      {switchError && <Alert severity="error" sx={{ mt: 1.5 }}>{switchError}</Alert>}
+      {!compact && (
+        <Alert
+          variant="outlined"
+          severity={environment.name === 'mainnet' ? 'info' : 'warning'}
+          sx={{ mt: 1.5 }}
+        >
+          {environment.name === 'mainnet'
+            ? 'Mainnet is active. Transactions can spend coins with real value.'
+            : 'TerraTestNet is active. Peacock is using the isolated staging service stack and TTN coins have no mainnet value.'}
+        </Alert>
+      )}
+      {switchError && (
+        <Alert severity="error" sx={{ mt: 1.5 }}>
+          {switchError}
+        </Alert>
+      )}
 
-      <Dialog open={Boolean(pending)} onClose={() => setPendingEnvironment(null)} fullWidth maxWidth="sm">
+      <Dialog
+        open={Boolean(pending)}
+        onClose={() => setPendingEnvironment(null)}
+        fullWidth
+        maxWidth="sm"
+        sx={{
+          ...permissionActionColors,
+          '& .MuiDialog-paper': { overflowWrap: 'anywhere' },
+          '& .MuiDialogContent-root': { minHeight: '4em' },
+          '& .MuiDialogActions-root': { p: 1.5 },
+          '& .MuiButton-root': { minHeight: 44, whiteSpace: 'normal' }
+        }}
+      >
         <DialogTitle>Switch to {pending ? environmentLabel(pending.name) : ''}?</DialogTitle>
         <DialogContent dividers>
-          <Alert severity={pending?.name === 'mainnet' ? 'error' : 'warning'} sx={{ mb: 2 }}>
-            {pending?.name === 'mainnet'
-              ? 'Mainnet uses real funds. Confirm the selected network before approving payments.'
-              : 'TerraTestNet is for testing only. TTN addresses, funds, transactions, and overlay records are separate from mainnet.'}
-          </Alert>
-          <Typography variant="body1">
-            Peacock will reload and connect to {pending?.storageUrl}. Local unlock state is kept
-            separately for each network, so you may need to unlock or create a wallet profile for
-            the selected network.
+          <Typography fontWeight={600} sx={{ mb: 2 }}>
+            {pending?.name === 'mainnet' ? 'Mainnet uses real funds.' : 'TerraTestNet uses test funds only.'}
           </Typography>
-          <Typography variant="body2" color="text.secondary" sx={{ mt: 1.5 }}>
-            Cached wallet views and pending app connections will be cleared so data from the
-            current network cannot appear after the switch.
+          <Typography>
+            Peacock will reload and clear pending app connections. Your wallets and balances stay separate.
+            You may need to create or open a wallet on the other network.
           </Typography>
         </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setPendingEnvironment(null)}>Cancel</Button>
-          <Button variant="contained" color={pending?.name === 'mainnet' ? 'error' : 'primary'} onClick={switchEnvironment}>
-            Switch to {pending ? environmentLabel(pending.name) : ''}
+        <DialogActions disableSpacing sx={{ flexDirection: { xs: 'column', sm: 'row' }, gap: 1 }}>
+          <Button variant="outlined" onClick={() => setPendingEnvironment(null)}>
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            color={pending?.name === 'mainnet' ? 'error' : 'primary'}
+            onClick={switchEnvironment}
+          >
+            Switch
           </Button>
         </DialogActions>
       </Dialog>

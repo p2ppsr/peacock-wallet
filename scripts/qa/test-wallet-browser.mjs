@@ -9,6 +9,7 @@ test('ordinary validation runs mounted lifecycle and recovery against installed 
   assert.equal(packageJson.scripts['test:wallet-browser'], 'node scripts/qa/run-wallet-browser.mjs');
   assert.match(packageJson.devDependencies.playwright, /^\d+\.\d+\.\d+$/);
   for (const journey of [
+    'greeter.mjs', 'narrow-greeter', 'ttn-overview.mjs', 'narrow-ttn-overview',
     'session-lifecycle.mjs', 'receipt-session.mjs', 'receipt-refresh.mjs', 'refresh-before-read',
     'activity-status.mjs', 'narrow-receipts', 'interrupted-logout', 'spending-scope.mjs',
     'ecpm-permission-ui.mjs', 'diagnostics-ui.mjs', 'recipient-privacy.mjs', 'narrow-recipient-privacy',

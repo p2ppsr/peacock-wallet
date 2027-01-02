@@ -22,6 +22,10 @@ server = await createServer({
   resolve: {preserveSymlinks: true, dedupe: ['react', 'react-dom']}
 });
 const allModules = [
+  ['greeter', '/scripts/qa/greeter.mjs', 'runGreeterQA'],
+  ['narrow-greeter', '/scripts/qa/greeter.mjs', 'runGreeterQA'],
+  ['ttn-overview', '/scripts/qa/ttn-overview.mjs', 'runTtnOverviewQA'],
+  ['narrow-ttn-overview', '/scripts/qa/ttn-overview.mjs', 'runTtnOverviewQA'],
   ['lifecycle', '/scripts/qa/session-lifecycle.mjs', 'runSessionLifecycleQA'],
   ['interrupted-logout', '/scripts/qa/session-lifecycle.mjs', 'runInterruptedLogoutQA'],
   ['spending-scope', '/scripts/qa/spending-scope.mjs', 'runSpendingScopeQA'],
@@ -96,8 +100,17 @@ const tauri = () => {
             });
             await page.exposeFunction('paperTradeKey', key => page.keyboard.press(key));
           }
+          if (journey.endsWith('greeter') || journey.endsWith('ttn-overview')) {
+            const greeter = journey.endsWith('greeter');
+            if (greeter && journey.startsWith('narrow-')) await page.setViewportSize({width: 320, height: 800});
+            await page.exposeFunction(greeter ? 'observeGreeter' : 'observeTtnOverview', async state => {
+              if (output) await page.screenshot({path: path.join(output, `${name}-${journey}-${state}.png`), fullPage: true, animations: 'disabled'});
+            });
+            await page.exposeFunction(greeter ? 'greeterKey' : 'ttnOverviewKey', key => page.keyboard.press(key));
+          }
           await page.goto(origin + '/wallet-qa');
           const result = await page.evaluate(async ({module, exported, journey}) => {
+            if (journey === 'greeter') localStorage.setItem('peacock:wallet-environment:v1', 'mainnet');
             const probe = (await import(module))[exported];
             return journey.endsWith('recipient-privacy') ? probe({observe: async state => globalThis.observeRecipientState?.(state)}) : journey.endsWith('diagnostics-consent') ? probe({observe: async state => globalThis.observePrivacyState?.(state)}) : journey.endsWith('ecpm-permissions') ? probe({observe: async (_host,state) => globalThis.observeEcpmState?.(state)}) : journey === 'spending-scope' ? probe({observe: async () => globalThis.observeSpendingState?.()}) : journey === 'refresh-before-read' ? probe(async () => {}, true) :
               ['guarded-receipts', 'narrow-receipts'].includes(journey) ? probe(async (_host, state) => globalThis.observeReceiptState?.(state)) : probe();

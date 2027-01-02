@@ -2225,7 +2225,9 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
               await walletManager.providePrivilegedKeyManager(privilegedManager);
             }
           } catch (err: any) {
-            setWalletStartupError(err?.message || 'Your saved wallet could not be opened. Retry or choose another network.')
+            setWalletStartupError(err instanceof InactiveWalletLocationError
+              ? err.message
+              : 'Couldn’t open your saved wallet. Check your connection and try again.')
             console.error('Error hydrating wallet from storage:', err);
             reportDiagnosticError('wallet.storage_hydration_failed', err, {
               surface: 'wallet-lifecycle'
@@ -2238,7 +2240,7 @@ export const WalletContextProvider: React.FC<WalletContextProps> = ({
         hydrateFromStorage();
       } catch (err: any) {
         setWalletHydrating(false)
-        setWalletStartupError(err?.message || 'The wallet could not be initialized.')
+        setWalletStartupError('Peacock couldn’t start. Reopen the app to try again.')
         console.error("Error initializing wallet manager:", err);
         reportDiagnosticError('wallet.manager_initialization_failed', err, {
           surface: 'wallet-lifecycle',
