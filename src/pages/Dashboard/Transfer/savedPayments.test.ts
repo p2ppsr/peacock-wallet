@@ -149,6 +149,7 @@ describe('saved PeerPay transfers', () => {
     ['createAction', Object.assign(new sdk.WERR_INSUFFICIENT_FUNDS(36, 11), { reference: 'cGVhY29jaw==' })],
     ['createAction', Object.assign(new sdk.WERR_INSUFFICIENT_FUNDS(36, 11), { sendWithResults: [] })],
     ['createAction', Object.assign(new sdk.WERR_INSUFFICIENT_FUNDS(36, 11), { walletInterrupted: true })],
+    ['createAction', Object.assign(new sdk.WERR_INSUFFICIENT_FUNDS(36, 11), { permissionDenied: true })],
     ['signAction', new sdk.WERR_INSUFFICIENT_FUNDS(36, 11)]
   ] as const)('keeps an ambiguous %s refusal reserved and never tries again automatically', async (method, error) => {
     const { run, wallet, relay, active, store } = quoteFixture()

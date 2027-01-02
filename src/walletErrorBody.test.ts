@@ -146,3 +146,47 @@ it('keeps an ambiguous module denial from becoming a fresh retry', () => {
   const error = Object.assign(new WalletError('ECPM: denied', 1), { permissionDenied: true, sendWithResults: [] })
   expect(walletErrorBody(error)).toMatchObject({code: 'WALLET_ACTION_OUTCOME_UNKNOWN'})
 })
+
+it.each([
+  Object.assign(new WERR_INSUFFICIENT_FUNDS(5, 4), { permissionDenied: true }),
+  Object.assign(new WERR_INSUFFICIENT_FUNDS(5, 4), { code: 'ERR_PERMISSION_DENIED' }),
+  Object.assign(new WalletError('Access denied', 7), { name: 'WERR_UNAUTHORIZED' })
+])('does not turn conflicting funds and denial indicators into a retry', error => {
+  expect(walletErrorBody(error)).toEqual({
+    code: 'WALLET_ACTION_OUTCOME_UNKNOWN',
+    message: expect.stringContaining('Don’t pay again')
+  })
+})
+
+it('round-trips a genuine Toolbox review through HTTP even with its inherited code getter', async () => {
+  const txid = '1'.repeat(64)
+  const review: ReviewActionResult = { txid, status: 'serviceError', competingTxs: [] }
+  const error = new sdk.WERR_REVIEW_ACTIONS([review], [{txid, status: 'sending'}])
+  const body = walletErrorBody(error)
+  const client = new HTTPWalletJSON('example.com', undefined, async () => Response.json(body, {status: 400}))
+  await expect(client.createAction({
+    description: 'Submit prepared payment', options: { sendWith: [txid], acceptDelayedBroadcast: false }
+  })).rejects.toMatchObject({ code: 5, reviewActionResults: [{ txid, status: 'serviceError' }] })
+})
+
+it('preserves the Toolbox invalid parameter envelope', async () => {
+  const error = new sdk.WERR_INVALID_PARAMETER('description')
+  const body = walletErrorBody(error)
+  const client = new HTTPWalletJSON('example.com', undefined, async () => Response.json(body, {status: 400}))
+  await expect(client.createAction({description: 'Review an invalid field'})).rejects.toMatchObject({
+    code: 6, parameter: 'description'
+  })
+})
+
+it('reserves a refusal with inherited evidence without evaluating the evidence', () => {
+  const inherited = Object.create(Error.prototype)
+  const get = vi.fn(() => { throw Error('Do not inspect the transaction') })
+  Object.defineProperty(inherited, 'txid', { get })
+  const error = Object.assign(Object.create(inherited), {code: 'ERR_PERMISSION_DENIED'})
+  expect(walletErrorBody(error)).toMatchObject({code: 'WALLET_ACTION_OUTCOME_UNKNOWN'})
+  expect(get).not.toHaveBeenCalled()
+})
+
+it('rejects an inconsistent shortfall before SDK serialization', () => {
+  expect(walletErrorBody(new sdk.WERR_INSUFFICIENT_FUNDS(5, 6))).toMatchObject({code: 'WALLET_ACTION_OUTCOME_UNKNOWN'})
+})

@@ -207,9 +207,8 @@ function client(active: ActivePaymentWallet, funding?: SavedPayment, quoteState?
             // Only a definitive refusal of this unsigned proposal can release
             // the saved intent. Never infer refusal from text or a later error.
             if (quoteState && error instanceof sdk.WERR_INSUFFICIENT_FUNDS &&
-                Number.isSafeInteger(error.moreSatoshisNeeded) && error.moreSatoshisNeeded > 0 &&
                 !walletRefusalOutcome(error) &&
-                !['reference', 'txid', 'tx', 'signableTransaction'].some(field => field in error)) {
+                Number.isSafeInteger(error.moreSatoshisNeeded) && error.moreSatoshisNeeded > 0) {
               quoteState.shortfall = error.moreSatoshisNeeded
             }
             throw error
