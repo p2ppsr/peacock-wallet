@@ -63,3 +63,17 @@ it.each(['createAction', 'signAction'] as const)(
     await expect(request()).rejects.toMatchObject({ code: 7 })
   }
 )
+
+it.each(['WERR_REVIEW_ACTIONS', 'WERR_INVALID_PARAMETER'])(
+  'does not reduce a named %s to an inherited shortfall over Wallet Wire',
+  async (name) => {
+    const get = vi.fn(() => 7)
+    const error = Object.assign(new Error('Review this request'), { name, isError: true, reviewActionResults: [] })
+    Object.setPrototypeOf(error, Object.create(Error.prototype, { code: { get } }))
+    const wallet = { createAction: vi.fn().mockRejectedValue(error) } as unknown as WalletInterface
+    const bridge = new RequestInterceptorWallet(wallet, 'test-profile', vi.fn(), { getItem: () => null })
+    const wire = new WalletWireTransceiver(new WalletWireProcessor(bridge))
+    await expect(wire.createAction({ description: 'Review this payment' }, 'example.com')).rejects.toMatchObject({ code: 1 })
+    expect(get).not.toHaveBeenCalled()
+  }
+)

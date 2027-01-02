@@ -198,7 +198,19 @@ export class RequestInterceptorWallet implements WalletInterface {
       return await this.passthrough(fn, args, originator);
     } catch (error) {
       const uncertain = walletRefusalOutcome(error);
-      if (!uncertain) throw error;
+      if (!uncertain) {
+        if (error && typeof error === 'object') {
+          const name = Object.getOwnPropertyDescriptor(error, 'name')?.value;
+          const expected = name === 'WERR_REVIEW_ACTIONS' ? 5 : name === 'WERR_INVALID_PARAMETER' ? 6 : undefined;
+          const code = Object.getOwnPropertyDescriptor(error, 'code')?.value;
+          if (expected && code !== expected && code !== name) {
+            // JSON identifies these legacy errors by name. Do not let an
+            // inherited getter change their wire meaning to insufficient funds.
+            throw new Proxy(error, { get: (target, key) => key === 'code' ? name : Reflect.get(target, key, target) });
+          }
+        }
+        throw error;
+      }
       throw Object.assign(new Error(uncertain.message), { code: uncertain.code });
     }
   }
