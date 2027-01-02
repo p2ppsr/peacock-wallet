@@ -52,9 +52,7 @@ export async function checkPaymentDraftRefresh(check) {
       )
     );
   const inputs = () => {
-    const recipient = host.querySelector(
-      'input[placeholder="Name or identity key"],input[placeholder="Name, link or identity key"]'
-    );
+    const recipient = [...host.querySelectorAll('label')].find(label => label.textContent === 'Recipient')?.control;
     const amount = [...host.querySelectorAll('input')].find(
       (input) => input.getAttribute('inputmode') === 'numeric'
     );

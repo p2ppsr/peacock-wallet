@@ -266,6 +266,9 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, amount
 
   const link = /^peerpay:/i.test(searchValue.trim()) ? searchValue.trim() : undefined
   const requested = link ? parseReceivingLink(link, chain) : undefined
+  const recipientHint = chain === 'main'
+    ? 'Search by name or paste a payment link or identity key.'
+    : 'Search by name or paste a test wallet identity key.'
   const effectiveRecipient = (requested?.identityKey ?? resolvedIdentity?.identityKey ?? searchValue).trim().toLowerCase()
   const hasRecipient = effectiveRecipient.length > 0
   const isRecipientLikelyValid = identityKeyPattern.test(effectiveRecipient)
@@ -410,15 +413,12 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, amount
       )}
 
       <Stack spacing={1}>
-        <Typography variant="subtitle2" color="text.secondary">
-          {chain === 'main' ? 'Search by name or paste a payment link or identity key.' : 'Search by name or paste a test wallet identity key.'}
-        </Typography>
         <Autocomplete<ResolvedIdentity, false, false, true>
           freeSolo
           fullWidth
           options={options}
           loading={searchLoading}
-          value={resolvedIdentity ?? searchValue}
+          value={resolvedIdentity ?? (searchValue || null)}
           inputValue={searchValue}
           onInputChange={handleSearchChange}
           onChange={handleSelectIdentity}
@@ -447,9 +447,9 @@ function PaymentForm({ peerPay, messageBoxHost, onSent, defaultRecipient, amount
             <TextField
               {...params}
               label="Recipient"
-              placeholder={chain === 'main' ? 'Name, link or identity key' : 'Name or identity key'}
               error={!!searchNotice}
-              helperText={searchNotice || (requested ? `To ${shortKey(requested.identityKey)} at ${new URL(requested.host).hostname}` : undefined)}
+              helperText={searchNotice || (requested ? `To ${shortKey(requested.identityKey)} at ${new URL(requested.host).hostname}` : recipientHint)}
+              slotProps={{ formHelperText: { role: searchNotice ? 'alert' : undefined, sx: { overflowWrap: 'anywhere' } } }}
               onKeyDown={handleRecipientKeyDown}
             />
           )}
