@@ -4,6 +4,7 @@ import { normalizeBRC100ByteArray } from '@bsv/sdk/wallet/BRC100ByteEncoding'
 import { decodePeerPayBody, encodePeerPayBody, PeerPayClient, STANDARD_PAYMENT_MESSAGEBOX, type PaymentToken } from '@bsv/message-box-client'
 import { sdk, Wallet } from '@bsv/wallet-toolbox-client'
 import { resolveWalletEnvironment, savedPaymentStoragePrefix, type WalletChain } from '../../../config'
+import { walletRefusalOutcome } from '../../../walletRefusalOutcome'
 import { notifyWalletBalanceUpdated } from '../../../walletBalanceEvents'
 
 type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'key' | 'length'>
@@ -207,6 +208,7 @@ function client(active: ActivePaymentWallet, funding?: SavedPayment, quoteState?
             // the saved intent. Never infer refusal from text or a later error.
             if (quoteState && error instanceof sdk.WERR_INSUFFICIENT_FUNDS &&
                 Number.isSafeInteger(error.moreSatoshisNeeded) && error.moreSatoshisNeeded > 0 &&
+                !walletRefusalOutcome(error) &&
                 !['reference', 'txid', 'tx', 'signableTransaction'].some(field => field in error)) {
               quoteState.shortfall = error.moreSatoshisNeeded
             }

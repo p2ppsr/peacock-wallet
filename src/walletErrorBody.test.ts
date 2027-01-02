@@ -1,5 +1,6 @@
-import { HTTPWalletJSON, WalletError, WERR_REVIEW_ACTIONS, type ReviewActionResult, type WalletInterface } from '@bsv/sdk'
+import { HTTPWalletJSON, WalletError, WERR_INSUFFICIENT_FUNDS, WERR_REVIEW_ACTIONS, type ReviewActionResult, type WalletInterface } from '@bsv/sdk'
 import { expect, it, vi } from 'vitest'
+import { sdk } from '@bsv/wallet-toolbox-client'
 import { PaperTradePermissionsManager } from './paperTradeReadingPermissions'
 import { walletErrorBody } from './walletErrorBody'
 
@@ -69,4 +70,79 @@ it('keeps an explicit receipt refusal across an HTTP listActions call', async ()
   expect(body).not.toHaveProperty('isError')
   const client = new HTTPWalletJSON('example.com', undefined, async () => Response.json(body, { status: 400 }))
   await expect(client.listActions({ labels: ['payment receipt'] })).rejects.toMatchObject({ code: 'ERR_PERMISSION_DENIED' })
+})
+
+it.each(['refusal', 'shortfall'] as const)(
+  'preserves uncertainty over HTTP when a %s also contains transaction evidence',
+  async (type) => {
+    const id = 'a'.repeat(64)
+    const initial =
+      type === 'refusal'
+        ? Object.assign(Error('Denied ' + id), { code: 'ERR_PERMISSION_DENIED' })
+        : new WERR_INSUFFICIENT_FUNDS(5, 4)
+    const body = walletErrorBody(Object.assign(initial, { txid: id }))
+    expect(body).toEqual({
+      code: 'WALLET_ACTION_OUTCOME_UNKNOWN',
+      message: expect.stringMatching(/Don’t pay again/)
+    })
+    expect(body.message).not.toContain(id)
+    const client = new HTTPWalletJSON('example.com', undefined, async () =>
+      Response.json(body, { status: 400 })
+    )
+    const options = { signAndProcess: false, returnTXIDOnly: false }
+    for (const request of [
+      () => client.createAction({ description: 'Verify mixed evidence', options }),
+      () => client.signAction({ reference: 'cGVhY29jaw==', spends: {} })
+    ]) {
+      const result = await request().catch((error: unknown) => error)
+      expect(result).toBeInstanceOf(Error)
+      expect(result).toHaveProperty('code', 'WALLET_ACTION_OUTCOME_UNKNOWN')
+      expect(result).not.toHaveProperty('retryable')
+      expect(result).toHaveProperty('message', expect.stringContaining('Don’t pay again'))
+    }
+  }
+)
+
+it.each([new WERR_INSUFFICIENT_FUNDS(5, 4), new sdk.WERR_INSUFFICIENT_FUNDS(5, 4)])(
+  'preserves the installed SDK and Toolbox shortfall when no payment evidence accompanies it',
+  async (error) => {
+    const body = walletErrorBody(error)
+    const client = new HTTPWalletJSON('example.com', undefined, async () =>
+      Response.json(body, { status: 400 })
+    )
+    await expect(
+      client.createAction({ description: 'Unsigned proposal', options: { signAndProcess: false } })
+    ).rejects.toMatchObject({ code: 7, totalSatoshisNeeded: 5, moreSatoshisNeeded: 4 })
+  }
+)
+
+it.each([
+  { reference: 'cGVhY29jaw==' },
+  { tx: [1] },
+  { signableTransaction: {} },
+  { sendWithResults: [] },
+  { reviewActionResults: [] },
+  { noSendChange: [] },
+  { walletInterrupted: true },
+  { cancellationReason: 'interrupted' },
+  { status: 'interrupted' },
+  { unknownMetadata: true }
+])('does not reduce interrupted or mixed action evidence to a retry hint', (detail) => {
+  const error = Object.assign(new Error('seekPermission=false'), { code: 'ERR_PERMISSION_DENIED' }, detail)
+  expect(walletErrorBody(error)).toEqual({
+    code: 'WALLET_ACTION_OUTCOME_UNKNOWN',
+    message: expect.stringContaining('Don’t pay again')
+  })
+})
+
+it.each(['code', 'name', 'permissionDenied'])('does not read an untrusted %s accessor while classifying a refusal', field => {
+  const get = vi.fn(() => { throw Error('Do not invoke') })
+  const error = Object.defineProperty(new Error('Denied'), field, {get})
+  expect(walletErrorBody(error)).toMatchObject({code: 'WALLET_ACTION_OUTCOME_UNKNOWN'})
+  expect(get).not.toHaveBeenCalled()
+})
+
+it('keeps an ambiguous module denial from becoming a fresh retry', () => {
+  const error = Object.assign(new WalletError('ECPM: denied', 1), { permissionDenied: true, sendWithResults: [] })
+  expect(walletErrorBody(error)).toMatchObject({code: 'WALLET_ACTION_OUTCOME_UNKNOWN'})
 })

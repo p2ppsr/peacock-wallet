@@ -1,3 +1,4 @@
+import { walletRefusalOutcome } from './walletRefusalOutcome';
 import { isAppPaused } from './deviceAppAccess';
 import { notifyWalletActivityCommitted, notifyWalletBalanceUpdated } from './walletBalanceEvents';
 import {
@@ -186,11 +187,27 @@ export class RequestInterceptorWallet implements WalletInterface {
     return this.passthrough(this.underlying.verifySignature, args, originator);
   }
 
+  // Wallet Wire reduces errors to a number and a message. Classify a
+  // contradictory refusal while the full wallet error is still available.
+  private async paymentAction<TArgs, TResult>(
+    fn: (args: TArgs, origin?: OriginatorDomainNameStringUnder250Bytes) => Promise<TResult>,
+    args: TArgs,
+    originator?: OriginatorDomainNameStringUnder250Bytes
+  ): Promise<TResult> {
+    try {
+      return await this.passthrough(fn, args, originator);
+    } catch (error) {
+      const uncertain = walletRefusalOutcome(error);
+      if (!uncertain) throw error;
+      throw Object.assign(new Error(uncertain.message), { code: uncertain.code });
+    }
+  }
+
   async createAction(
     args: CreateActionArgs,
     originator?: OriginatorDomainNameStringUnder250Bytes
   ): Promise<CreateActionResult> {
-    return this.passthrough(this.underlying.createAction, args, originator).then(result => {
+    return this.paymentAction(this.underlying.createAction, args, originator).then(result => {
       const committed = result.txid && !result.signableTransaction && !args.options?.noSend
       if (committed || result.sendWithResults?.some(item => item.status !== 'failed')) notifyWalletActivityCommitted()
       return result
@@ -201,7 +218,7 @@ export class RequestInterceptorWallet implements WalletInterface {
     args: SignActionArgs,
     originator?: OriginatorDomainNameStringUnder250Bytes
   ): Promise<SignActionResult> {
-    return this.passthrough(this.underlying.signAction, args, originator).then(result => {
+    return this.paymentAction(this.underlying.signAction, args, originator).then(result => {
       const committed = result.txid && !args.options?.noSend
       if (committed || result.sendWithResults?.some(item => item.status !== 'failed')) notifyWalletActivityCommitted()
       return result

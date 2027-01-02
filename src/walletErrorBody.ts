@@ -1,9 +1,14 @@
+import { walletRefusalOutcome } from './walletRefusalOutcome';
 import { WalletError, WalletSessionError } from '@bsv/sdk';
 
 export function walletErrorBody(error: unknown): Record<string, unknown> {
   if (error instanceof WalletSessionError) {
     return { code: error.code, message: error.message };
   }
+  // unknownToJson drops transaction fields from refusals. Once lost, the
+  // caller may conclude a new payment is safe when one already exists.
+  const uncertain = walletRefusalOutcome(error);
+  if (uncertain) return uncertain;
   if (error instanceof WalletError && error.code === 1 && error.message.startsWith('ECPM')) {
     // HTTPWalletJSON reserves typed envelopes for supported structured errors.
     // A plain refusal keeps the published client's user-facing message.
