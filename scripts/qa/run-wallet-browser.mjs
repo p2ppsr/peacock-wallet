@@ -43,6 +43,8 @@ const allModules = [
   ['activity-states', '/scripts/qa/activity-status.mjs', 'runActivityStatusQA'],
   ['papertrade-visit', '/scripts/qa/papertrade-visit.mjs', 'runPaperTradeVisitQA'],
   ['narrow-papertrade-visit', '/scripts/qa/papertrade-visit.mjs', 'runPaperTradeVisitQA'],
+  ['todo-visit', '/scripts/qa/todo-visit.mjs', 'runTodoVisitQA'],
+  ['narrow-todo-visit', '/scripts/qa/todo-visit.mjs', 'runTodoVisitQA'],
   ['recipient-privacy', '/scripts/qa/recipient-privacy.mjs', 'runRecipientPrivacyQA'],
   ['narrow-recipient-privacy', '/scripts/qa/recipient-privacy.mjs', 'runRecipientPrivacyQA']
 ];
@@ -107,11 +109,12 @@ const tauri = () => {
               await page.screenshot({path: path.join(output, `${name}-${journey}-${state}.png`), fullPage: true});
             });
           }
-          if (journey.endsWith('papertrade-visit')) {
-            await page.exposeFunction('observePaperTrade', async state => {
+          if (journey.endsWith('papertrade-visit') || journey.endsWith('todo-visit')) {
+            const todo = journey.endsWith('todo-visit');
+            await page.exposeFunction(todo ? 'observeTodo' : 'observePaperTrade', async state => {
               if (output) await page.screenshot({path: path.join(output, `${name}-${journey}-${state}.png`), animations: 'disabled'});
             });
-            await page.exposeFunction('paperTradeKey', key => page.keyboard.press(key));
+            await page.exposeFunction(todo ? 'todoKey' : 'paperTradeKey', key => page.keyboard.press(key));
           }
           if (journey.endsWith('greeter') || journey.endsWith('ttn-overview')) {
             const greeter = journey.endsWith('greeter');

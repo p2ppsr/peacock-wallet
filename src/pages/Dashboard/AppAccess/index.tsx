@@ -34,7 +34,7 @@ import ProtocolPermissionList from '../../../components/ProtocolPermissionList';
 import BasketAccessList from '../../../components/BasketAccessList';
 import CertificateAccessList from '../../../components/CertificateAccessList';
 import SpendingAuthorizationList from '../../../components/SpendingAuthorizationList';
-import { isPaperTradeOrigin } from '../../../paperTradeOrigin';
+import { todoNetwork, visitAppName } from '../../../paperTradeOrigin';
 import fetchAndCacheAppData from '../../../utils/fetchAndCacheAppData';
 import { DEFAULT_APP_ICON } from '../../../constants/popularApps';
 import { WalletContext } from '../../../WalletContext';
@@ -131,7 +131,7 @@ const AppAccess = () => {
     [originator]
   );
   const appUrl = useMemo(() => `https://${normalizedDomain}`, [normalizedDomain]);
-  const spendingSubtitle = isPaperTradeOrigin(normalizedDomain)
+  const spendingSubtitle = visitAppName(normalizedDomain)
     ? 'Approve each payment separately.'
     : 'Monthly spending privileges granted to this app.';
   const { managers } = useContext(WalletContext);
@@ -184,6 +184,7 @@ const AppAccess = () => {
 
   const revokeAllBaskets = useCallback(async () => {
     if (!managers?.permissionsManager) return;
+    if (todoNetwork(normalizedDomain)) managers.permissionsManager.revokeSessionPermissions(normalizedDomain, ['basket']);
     const tokens = await managers.permissionsManager.listBasketAccess({ originator: normalizedDomain });
     const revoked = await revokeMany(tokens);
     try {
@@ -458,7 +459,9 @@ const AppAccess = () => {
         />
       </Box>
 
-      <DeviceAppAccess key={originator} origin={originator} />
+      <DeviceAppAccess key={originator} origin={originator} onPause={() => {
+        if (todoNetwork(normalizedDomain)) managers?.permissionsManager?.revokeSessionPermissions(normalizedDomain, ['basket']);
+      }} />
       {lgUp ? (
         <Box sx={{ display: 'flex', gap: 3, alignItems: 'flex-start' }}>
           <Stack spacing={3} sx={{ flex: 1, minWidth: 0 }}>

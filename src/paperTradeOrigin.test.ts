@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { normalizeBridgeHeaders, parseBridgeOrigin } from './walletBridgeOrigin'
 
-describe.each(['papertrade.metanet.app', 'staging-papertrade.metanet.app'])('PaperTrade visits on %s', host => {
+describe.each(['papertrade.metanet.app', 'staging-papertrade.metanet.app', 'todo.metanet.app', 'staging-todo.metanet.app'])('Free visits on %s', host => {
   it('binds the free visit to the exact HTTPS origin before normalizing to the wallet host', () => {
     expect(parseBridgeOrigin({ origin: `https://${host}` })).toBe(host)
     expect(() => parseBridgeOrigin({ origin: `http://${host}` })).toThrow()

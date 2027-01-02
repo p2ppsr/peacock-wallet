@@ -1,4 +1,4 @@
-import { isPaperTradeOrigin } from './paperTradeOrigin'
+import { isPaperTradeOrigin, visitAppName } from './paperTradeOrigin'
 import { createPublicHTTPSFetch } from '@bsv/sdk'
 import type { GroupedPermissions } from '@bsv/wallet-toolbox-client'
 
@@ -90,6 +90,16 @@ function manifestPermissions(manifest: Record<string, unknown>): GroupedPermissi
 export async function readPaperTradeReadingManifest(originator: string, fetcher?: typeof fetch): Promise<PaperTradeReadingManifest | undefined> {
   const host = originator.toLowerCase()
   if (!isPaperTradeOrigin(host)) return undefined
+  const manifest = await readVisitManifest(host, fetcher)
+  const permissions = manifest && manifestPermissions(manifest)
+  if (!permissions) return undefined
+  const fingerprint = JSON.stringify([host, capabilities(permissions)])
+  return Object.freeze({ permissions, fingerprint })
+}
+
+export async function readVisitManifest(host: string, fetcher?: typeof fetch): Promise<Record<string, unknown> | undefined> {
+  const app = visitAppName(host)
+  if (!app) return undefined
   const origin = `https://${host}`
   const url = `${origin}/manifest.json`
   const request = fetcher ?? createPublicHTTPSFetch(origin)
@@ -100,7 +110,7 @@ export async function readPaperTradeReadingManifest(originator: string, fetcher?
     timer = setTimeout(() => {
       controller.abort()
       void reader?.cancel().catch(() => {})
-      reject(new Error('The PaperTrade access review timed out.'))
+      reject(new Error(`The ${app} access review timed out.`))
     }, MANIFEST_TIMEOUT_MS)
   })
   try {
@@ -131,11 +141,7 @@ export async function readPaperTradeReadingManifest(originator: string, fetcher?
       for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength }
       let manifest: unknown
       try { manifest = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) } catch { return undefined }
-      if (!record(manifest)) return undefined
-      const permissions = manifestPermissions(manifest)
-      if (!permissions) return undefined
-      const fingerprint = JSON.stringify([host, capabilities(permissions)])
-      return Object.freeze({ permissions, fingerprint })
+      return record(manifest) ? manifest : undefined
     })()])
   } finally {
     clearTimeout(timer)

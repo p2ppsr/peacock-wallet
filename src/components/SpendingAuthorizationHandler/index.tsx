@@ -1,4 +1,4 @@
-import { isPaperTradeOrigin } from '../../paperTradeOrigin'
+import { visitAppName } from '../../paperTradeOrigin'
 import { spendingLimitAction } from '../../spendingLimitRequest'
 import { toast } from 'react-toastify'
 import { currentFeeDecision, PermissionFeeCancelled, verifySavedLimit } from '../../permissionFeeConsent'
@@ -34,10 +34,10 @@ const SpendingAuthorizationHandler: React.FC = () => {
   const test = environment?.chain === 'ttn'
   const [showLineItems, setShowLineItems] = useState(false)
   const currentPerm = spendingRequests[0]
-  const paperTrade = isPaperTradeOrigin(currentPerm?.originator)
+  const visitApp = visitAppName(currentPerm?.originator)
   const owner = currentPerm?.permissionsManager ?? managers.permissionsManager
   const changed = owner !== managers.permissionsManager
-  const edit = paperTrade ? undefined : spendingLimitAction(managers.permissionsManager, currentPerm)
+  const edit = visitApp ? undefined : spendingLimitAction(managers.permissionsManager, currentPerm)
   const isSpendingLimitIncrease = edit === 'increase'
   const isCreateSpendingLimit = edit === 'create'
   const fromEditor = isSpendingLimitIncrease || isCreateSpendingLimit
@@ -74,7 +74,7 @@ const SpendingAuthorizationHandler: React.FC = () => {
     const request = spendingRequests[0]
     const pm = managers.permissionsManager
     if (changed || expired || !request || !pm || decisionInProgress.current || !validSats(request.authorizationAmount)) return
-    if (!singular && (paperTrade || !validSats(amount))) return
+    if (!singular && (visitApp || !validSats(amount))) return
     decisionInProgress.current = true
     try {
       await pm.grantPermission({ requestID: request.requestID, ephemeral: singular, amount })
@@ -88,7 +88,7 @@ const SpendingAuthorizationHandler: React.FC = () => {
       advanceSpendingQueue(request.requestID)
     } catch (error) {
       if (error instanceof PermissionFeeCancelled) return
-      toast.error(paperTrade ? 'Check Activity before trying again. This payment could not be confirmed.' : 'Couldn’t confirm the outcome. Check Activity and the app’s saved limit before trying again.')
+      toast.error(visitApp ? 'Check Activity before trying again. This payment could not be confirmed.' : 'Couldn’t confirm the outcome. Check Activity and the app’s saved limit before trying again.')
       advanceSpendingQueue(request.requestID)
     } finally {
       decisionInProgress.current = false
@@ -114,7 +114,7 @@ const SpendingAuthorizationHandler: React.FC = () => {
   const display = expired ? 'The rate or currency changed. Decline and enter the limit again.' :
     valid ? exactSats(requested, test) : 'Amount unavailable'
   const usd = walletUnit('USD', rates, false)
-  const suggested = !paperTrade && !test && valid && usd.available
+  const suggested = !visitApp && !test && valid && usd.available
     ? ['5', '10', '20', '50'].map(text => usd.parse(text).satoshis)
       .find(amount => validSats(amount) && amount >= requested && amount > currentPerm.amountPreviouslyAuthorized)
     : undefined
@@ -122,12 +122,12 @@ const SpendingAuthorizationHandler: React.FC = () => {
   return (
     <CustomDialog
       open={spendingAuthorizationModalOpen}
-      title={paperTrade ? 'Approve this PaperTrade payment?' : 'Permission needed'}
-      onClose={paperTrade ? handleCancel : undefined}
+      title={visitApp ? `Approve this ${visitApp} payment?` : 'Permission needed'}
+      onClose={visitApp ? handleCancel : undefined}
     >
-      <DialogContent sx={{ pt: paperTrade ? 1 : 0, px: 0, flex: 'none', overflow: 'visible' }}>
+      <DialogContent sx={{ pt: visitApp ? 1 : 0, px: 0, flex: 'none', overflow: 'visible' }}>
         <Stack spacing={2}>
-          {paperTrade ? (
+          {visitApp ? (
             <Box sx={{ overflowWrap: 'anywhere' }}>
               <Typography component="p" variant="caption" color="text.secondary">{currentPerm.originator}</Typography>
               {currentPerm.description && <Typography sx={{ mt: 1, textWrap: 'pretty' }}>{currentPerm.description}</Typography>}
@@ -137,7 +137,7 @@ const SpendingAuthorizationHandler: React.FC = () => {
             contextLine={fromEditor ? 'Monthly spending permission' : 'wants to spend from your wallet'}
           />}
 
-          {!fromEditor && !paperTrade && <RequestCard
+          {!fromEditor && !visitApp && <RequestCard
             title={currentPerm.renewal ? 'Spending check-in' : 'Spending request'}
             body={currentPerm.description || 'The app is asking to spend your funds. Decide if that is expected.'}
           />}
@@ -158,13 +158,13 @@ const SpendingAuthorizationHandler: React.FC = () => {
           ) : (
             <Surface>
               <Typography variant="subtitle2" sx={{ mb: 1, fontWeight: 700 }}>
-                {paperTrade ? 'You pay' : 'Requested this time'}
+                {visitApp ? 'You pay' : 'Requested this time'}
               </Typography>
               <Typography variant="h5" sx={{ fontWeight: 700, overflowWrap: 'anywhere' }}>
                 {display}
               </Typography>
               <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-                {valid ? paperTrade ? 'One payment only.' : 'Allow once covers only this payment.' : 'Decline this request and check the amount with the app.'}
+                {valid ? visitApp ? 'One payment only.' : 'Allow once covers only this payment.' : 'Decline this request and check the amount with the app.'}
               </Typography>
               {currentPerm.lineItems.length > 0 && (
                 <>
@@ -176,14 +176,14 @@ const SpendingAuthorizationHandler: React.FC = () => {
                     data-testid="spending-prompt-toggle-details"
                     data-proofrun="spending-prompt-toggle-details"
                     sx={{
-                      minHeight: paperTrade ? 44 : undefined,
+                      minHeight: visitApp ? 44 : undefined,
                       fontSize: '0.75rem',
                       textTransform: 'none',
                       color: 'text.secondary',
                       mt: 1
                     }}
                   >
-                    {showLineItems ? 'Hide details' : paperTrade ? 'Show details' : 'See itemized spend'}
+                    {showLineItems ? 'Hide details' : visitApp ? 'Show details' : 'See itemized spend'}
                   </Button>
 
                   {showLineItems && (
@@ -254,7 +254,7 @@ const SpendingAuthorizationHandler: React.FC = () => {
               data-testid="spending-prompt-spend"
               data-proofrun="spending-prompt-spend"
             >
-              {paperTrade ? 'Approve payment' : 'Allow once'}
+              {visitApp ? 'Approve payment' : 'Allow once'}
             </Button>
           )}
         </Box>

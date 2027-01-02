@@ -1,4 +1,5 @@
-import { isPaperTradeOrigin } from './paperTradeOrigin'
+import { isPaperTradeOrigin, todoHosts, todoNetwork, visitAppName } from './paperTradeOrigin'
+import { checkTaskManifest, matchesTaskGroup, taskAccess, taskBasket } from './todoVisit'
 import { WalletPermissionsManager } from '@bsv/wallet-toolbox-client'
 import { canonicalizePaperTradeReadingGroup, readPaperTradeReadingManifest } from './paperTradeReadingManifest'
 
@@ -16,7 +17,7 @@ type Group = {
   spendingAuthorization?: unknown
 }
 
-const PAPERTRADE_READING_SESSION_MS = 5 * 60_000
+const VISIT_MS = 5 * 60_000
 const readerProtocols = new Map([
   ['papertrade reader access', 'signing'],
   ['auth message signature', 'signing'],
@@ -127,6 +128,48 @@ export class PaperTradePermissionsManager extends WalletPermissionsManager {
     }
   }
 
+  async prepareTodoVisitOffer(requestID: string, originator: string, filtered: Group, assertCurrent: () => void = () => {}) {
+    if (!todoNetwork(originator) || !matchesTaskGroup(filtered, true)) return undefined
+    const generation = this.readingGeneration
+    const current = () => {
+      assertCurrent()
+      if (generation !== this.readingGeneration || !this.isPermissionRequestActive(requestID)) {
+        throw new Error('This visit ended. Open ToDo again to continue.')
+      }
+    }
+    current()
+    const valid = await checkTaskManifest(originator, this.readingManifestFetcher).catch(() => false)
+    current()
+    if (!valid) return undefined
+    let used = false
+    return { reviewedPermissions: { basketAccess: [{ ...taskAccess }] }, allow: async () => {
+      if (used) throw new Error('This visit ended. Open ToDo again to continue.')
+      used = true
+      try {
+        current()
+        const valid = await checkTaskManifest(originator, this.readingManifestFetcher)
+        current()
+        if (!valid || !matchesTaskGroup(filtered, true)) throw new Error('ToDo access changed. Check access again.')
+        // A fixed basket only. The session API never creates a paid saved permission.
+        await this.grantGroupedPermissionWithOutcome({
+          requestID, granted: { basketAccess: [{ ...taskAccess }] }, sessionDurationMs: VISIT_MS
+        })
+      } catch (error) {
+        await this.denyGroupedPermission(requestID).catch(() => {})
+        throw error
+      }
+    } }
+  }
+
+  override async ensureBasketAccess(check: Parameters<WalletPermissionsManager['ensureBasketAccess']>[0]) {
+    // The grouped basket grant itself includes removal. ToDo completes a task
+    // via a separately approved action and never needs relinquishOutput.
+    if (todoNetwork(check.originator) && check.basket === taskBasket && check.usageType === 'removal') {
+      throw new Error('ToDo cannot remove wallet outputs.')
+    }
+    return super.ensureBasketAccess(check)
+  }
+
   override denyGroupedPermission(requestID: string) {
     this.readingOffers.delete(requestID)
     return super.denyGroupedPermission(requestID)
@@ -145,7 +188,7 @@ export class PaperTradePermissionsManager extends WalletPermissionsManager {
     const scope = readingGroup(originator, group)
     if (!scope) throw new Error('This visit ended. Open PaperTrade again to continue.')
     assertCurrent()
-    const session = { entries: scope.entries, expiresAt: performance.now() + PAPERTRADE_READING_SESSION_MS }
+    const session = { entries: scope.entries, expiresAt: performance.now() + VISIT_MS }
     const previous = this.currentReadingSession(scope.host)
     this.readingSessions.set(scope.host, session)
     try {
@@ -158,6 +201,11 @@ export class PaperTradePermissionsManager extends WalletPermissionsManager {
       }
       throw error
     }
+  }
+
+  clearVisits() {
+    this.clearPaperTradeReading()
+    for (const host of todoHosts) this.revokeSessionPermissions(host, ['basket'])
   }
 
   clearPaperTradeReading() {
@@ -204,8 +252,9 @@ export class PaperTradePermissionsManager extends WalletPermissionsManager {
   }
 
   override async ensureSpendingAuthorization(check: Spend) {
-    if (!isPaperTradeOrigin(check.originator)) return super.ensureSpendingAuthorization(check)
-    if (check.seekPermission === false) throw new Error('PaperTrade requires a separate payment review.')
+    const app = visitAppName(check.originator)
+    if (!app) return super.ensureSpendingAuthorization(check)
+    if (check.seekPermission === false) throw new Error(`${app} requires a separate payment review.`)
 
     // Use the installed manager's normal, per-payment request and settlement.
     // The old manifest could leave an existing monthly spending token.
