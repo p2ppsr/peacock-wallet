@@ -183,9 +183,10 @@ export class PaperTradePermissionsManager extends WalletPermissionsManager {
 
   override async ensureProtocolPermission(check: Check) {
     if (isPaperTradeOrigin(check.originator)) {
-      // Toolbox rechecks a grouped permission with a generic lookup. Preserve
-      // the operation boundary before a different use can join a reader grant.
-      const scope = readingScope(check.protocolID[0], check.protocolID[1], check.counterparty)
+      // Toolbox ignores the counterparty for level 1. Use the same scope here
+      // and in the group recheck so identity access stays identity-only.
+      const [level, name] = check.protocolID
+      const scope = readingScope(level, name, level === 1 ? '' : check.counterparty)
       if (scope && check.usageType !== scope.usage && !(check.usageType === 'generic' && check.seekPermission === false)) {
         throw new Error('No protocol permission for this PaperTrade operation.')
       }
